@@ -245,7 +245,7 @@ app.post('/api/admin/logout', requireAdmin, (req, res) => {
 // 🚀 كود السيرفر المصلح لخدمة الإشعارات (server.js)
 // ==========================================
 // 🔔 الـ API المصلح لإرسال الإشعارات الجماعية والفردية بالتوافق مع كروت الإرسال
-app.post('/api/send-bulk-notification', async (req, res) => {
+app.post('/api/send-bulk-notification', requireAdmin, async (req, res) => {
     // توحيد الحقول المستلمة من طريقتي الإرسال (Dashboard أو NotificationsManager)
     let { targetType, targetId, targetGroup, title, body } = req.body; 
 
@@ -1377,7 +1377,7 @@ app.put('/api/update-doctor/:id', upload.single('image'), async (req, res) => {
     }
 });
 
-app.delete('/delete-doctor/:id', async (req, res) => {
+app.delete('/delete-doctor/:id', requireAdmin, async (req, res) => {
     try {
         await pool.query('DELETE FROM doctors WHERE id = $1', [req.params.id]);
         res.json({ message: "تم الحذف بنجاح" });
@@ -1386,7 +1386,7 @@ app.delete('/delete-doctor/:id', async (req, res) => {
     }
 });
 
-app.put('/toggle-doctor/:id', async (req, res) => {
+app.put('/toggle-doctor/:id', requireAdmin, async (req, res) => {
     try {
         const { status } = req.body;
         await pool.query('UPDATE doctors SET is_active = $1 WHERE id = $2', [status, req.params.id]);
@@ -1397,7 +1397,7 @@ app.put('/toggle-doctor/:id', async (req, res) => {
 });
 
 // ميزة تحديث ترتيب الطبيب من صفحة الإدارة
-app.put('/update-doctor-order/:id', async (req, res) => {
+app.put('/update-doctor-order/:id', requireAdmin, async (req, res) => {
   const { id } = req.params;
   const { sort_order } = req.body;
 
@@ -1413,7 +1413,7 @@ app.put('/update-doctor-order/:id', async (req, res) => {
 });
 
 // API لتغيير حالة "التميز" من لوحة الإدارة
-app.put('/update-doctor-featured/:id', async (req, res) => {
+app.put('/update-doctor-featured/:id', requireAdmin, async (req, res) => {
   const { id } = req.params;
   const { featured } = req.body; 
 
@@ -1426,7 +1426,7 @@ app.put('/update-doctor-featured/:id', async (req, res) => {
   res.json({ message: "تم تحديث التميز" });
 });
 
-app.put('/update-appointment-status/:id', async (req, res) => {
+app.put('/update-appointment-status/:id', requireAdmin, async (req, res) => {
     const { id } = req.params;
     const { status } = req.body; 
     try {
@@ -3021,7 +3021,7 @@ res.json(consultationsWithImages);
 });
 
 // 3️⃣ 🌟 [المسار المفقود الذي تسبب في المشكلة]: جلب كاااافة الاستشارات لصفحة الأدمن
-app.get('/api/admin/consultations', async (req, res) => {
+app.get('/api/admin/consultations', requireAdmin, async (req, res) => {
     try {
         console.log("🔄 جاري جلب كافة الاستشارات للوحة الإدارة...");
         const { data, error } = await supabase
@@ -3043,7 +3043,7 @@ app.get('/api/admin/consultations', async (req, res) => {
 });
 
 // 4️⃣ تحديث والرد على الاستشارة من لوحة الإدارة (نسخة موحدة وشاملة بدون تكرار)
-app.put('/api/admin/consultations/:id', async (req, res) => {
+app.put('/api/admin/consultations/:id', requireAdmin, async (req, res) => {
     const consultationId = parseInt(req.params.id);
     const { answer, status, specialty, doctor_id, is_published } = req.body;
 
@@ -3205,197 +3205,6 @@ cron.schedule('0 12 * * *', async () => {
 });
 
 // ==========================================================
-// ☁️ نقل صور الأطباء القديمة من Supabase إلى Cloudinary
-// ==========================================================
-
-app.get('/api/migrate-doctor-images-to-cloudinary', async (req, res) => {
-    console.log("🚀 بدء نقل صور الأطباء من Supabase إلى Cloudinary...");
-
-    try {
-        // 1️⃣ جلب جميع الأطباء الذين لديهم صورة
-        const result = await pool.query(`
-            SELECT id, name, image_url
-            FROM doctors
-            WHERE image_url IS NOT NULL
-              AND TRIM(image_url) != ''
-            ORDER BY id ASC
-        `);
-
-        const doctors = result.rows;
-
-        if (doctors.length === 0) {
-            return res.json({
-                success: true,
-                message: "لا توجد صور أطباء تحتاج إلى نقل."
-            });
-        }
-
-        console.log(`📸 تم العثور على ${doctors.length} طبيب لديهم صور.`);
-
-        let successCount = 0;
-        let skippedCount = 0;
-        let failedCount = 0;
-
-        const results = [];
-
-        // 2️⃣ معالجة كل طبيب بالتتابع
-        for (const doctor of doctors) {
-
-            console.log(
-                `\n🔄 جاري معالجة الطبيب #${doctor.id} - ${doctor.name}`
-            );
-
-            const oldImageUrl = doctor.image_url;
-
-            // --------------------------------------------------
-            // 🟢 إذا كانت الصورة بالفعل على Cloudinary
-            // لا ننقلها مرة أخرى
-            // --------------------------------------------------
-            if (
-                oldImageUrl.includes('res.cloudinary.com') ||
-                oldImageUrl.includes('cloudinary.com')
-            ) {
-                console.log("⏭️ الصورة موجودة بالفعل على Cloudinary");
-
-                skippedCount++;
-
-                results.push({
-                    id: doctor.id,
-                    name: doctor.name,
-                    status: 'skipped',
-                    reason: 'already_on_cloudinary',
-                    image_url: oldImageUrl
-                });
-
-                continue;
-            }
-
-            try {
-
-                // --------------------------------------------------
-                // 3️⃣ تحميل الصورة القديمة من الرابط
-                // --------------------------------------------------
-
-                console.log("⬇️ جاري تحميل الصورة القديمة...");
-
-                const imageResponse = await axios.get(oldImageUrl, {
-                    responseType: 'arraybuffer',
-                    timeout: 30000,
-                    maxContentLength: 20 * 1024 * 1024,
-                    maxBodyLength: 20 * 1024 * 1024
-                });
-
-                const imageBuffer = Buffer.from(imageResponse.data);
-
-                console.log(
-                    `📦 تم تحميل الصورة (${Math.round(imageBuffer.length / 1024)} KB)`
-                );
-
-                // --------------------------------------------------
-                // 4️⃣ رفع الصورة إلى Cloudinary
-                // --------------------------------------------------
-
-                console.log("☁️ جاري رفع الصورة إلى Cloudinary...");
-
-                const cloudinaryUrl = await uploadBufferToCloudinary(
-                    imageBuffer,
-                    'doctors'
-                );
-
-                console.log(
-                    "✅ تم الرفع بنجاح:",
-                    cloudinaryUrl
-                );
-
-                // --------------------------------------------------
-                // 5️⃣ تحديث رابط الصورة في قاعدة البيانات
-                // --------------------------------------------------
-
-                await pool.query(
-                    `
-                    UPDATE doctors
-                    SET image_url = $1
-                    WHERE id = $2
-                    `,
-                    [cloudinaryUrl, doctor.id]
-                );
-
-                console.log(
-                    `💾 تم تحديث صورة الطبيب #${doctor.id} في قاعدة البيانات`
-                );
-
-                successCount++;
-
-                results.push({
-                    id: doctor.id,
-                    name: doctor.name,
-                    status: 'success',
-                    old_url: oldImageUrl,
-                    new_url: cloudinaryUrl
-                });
-
-                // --------------------------------------------------
-                // ⏳ انتظار بسيط بين كل صورة
-                // لتقليل الضغط على الخدمات
-                // --------------------------------------------------
-
-                await new Promise(resolve => setTimeout(resolve, 500));
-
-            } catch (imageError) {
-
-                failedCount++;
-
-                console.error(
-                    `❌ فشل نقل صورة الطبيب #${doctor.id}:`,
-                    imageError.message
-                );
-
-                results.push({
-                    id: doctor.id,
-                    name: doctor.name,
-                    status: 'failed',
-                    old_url: oldImageUrl,
-                    error: imageError.message
-                });
-            }
-        }
-
-        // --------------------------------------------------
-        // 6️⃣ التقرير النهائي
-        // --------------------------------------------------
-
-        console.log("\n==========================================");
-        console.log("🏁 انتهى نقل صور الأطباء");
-        console.log(`✅ نجح: ${successCount}`);
-        console.log(`⏭️ تم تخطيها: ${skippedCount}`);
-        console.log(`❌ فشل: ${failedCount}`);
-        console.log("==========================================");
-
-        res.json({
-            success: true,
-            message: "انتهى نقل صور الأطباء إلى Cloudinary",
-            total: doctors.length,
-            success: successCount,
-            skipped: skippedCount,
-            failed: failedCount,
-            results
-        });
-
-    } catch (error) {
-
-        console.error(
-            "❌ خطأ رئيسي في نقل صور الأطباء:",
-            error
-        );
-
-        res.status(500).json({
-            success: false,
-            error: error.message
-        });
-    }
-});
-
-// ==========================================================
 // 📰 كل يوم معلومة - جلب المقالات الطبية المنشورة
 // ==========================================================
 
@@ -3537,7 +3346,7 @@ const result = await pool.query(
    }
  }).single('image');
 
- app.post('/api/admin/medical-articles/upload-image', (req, res) => {
+ app.post('/api/admin/medical-articles/upload-image', requireAdmin, (req, res) => {
    articleImageUpload(req, res, async (uploadError) => {
      if (uploadError) {
        return res.status(400).json({
@@ -3631,7 +3440,7 @@ function parseRelatedSpecialties(value) {
 }
 
 
- app.post('/api/admin/medical-articles', (req, res) => {
+ app.post('/api/admin/medical-articles', requireAdmin, (req, res) => {
 
    articleImageUpload(req, res, async (uploadError) => {
 
@@ -3766,7 +3575,7 @@ const result = await pool.query(
  // 📰 كل يوم معلومة - جلب جميع المقالات للإدارة
  // ==========================================================
 
- app.get('/api/admin/medical-articles', async (req, res) => {
+ app.get('/api/admin/medical-articles', requireAdmin, async (req, res) => {
    try {
     
 const result = await pool.query(`
@@ -3801,7 +3610,7 @@ const result = await pool.query(`
 // 📰 كل يوم معلومة - تعديل مقال موجود
 // ==========================================================
 
-app.put('/api/admin/medical-articles/:id', (req, res) => {
+app.put('/api/admin/medical-articles/:id', requireAdmin, (req, res) => {
   articleImageUpload(req, res, async (uploadError) => {
     if (uploadError) {
       return res.status(400).json({
@@ -3950,7 +3759,7 @@ RETURNING id, title, slug, status, image_url,
 // 🗑️ كل يوم معلومة - حذف مقال
 // ==========================================================
 
-app.delete('/api/admin/medical-articles/:id', async (req, res) => {
+app.delete('/api/admin/medical-articles/:id', requireAdmin, async (req, res) => {
   try {
     const articleId = Number(req.params.id);
 
@@ -3997,7 +3806,7 @@ app.delete('/api/admin/medical-articles/:id', async (req, res) => {
 
 
 // 1) جلب الفواتير وحالة السداد
-app.get('/api/accounting/invoices', async (req, res) => {
+app.get('/api/accounting/invoices', requireAdmin, async (req, res) => {
   try {
     const doctorId = req.query.doctor_id
       ? Number(req.query.doctor_id)
@@ -4092,7 +3901,7 @@ app.get('/api/accounting/invoices', async (req, res) => {
 
 
 // 2) اعتماد فاتورة شهرية وحفظ قيمتها النهائية
-app.post('/api/accounting/invoices/issue', async (req, res) => {
+app.post('/api/accounting/invoices/issue', requireAdmin, async (req, res) => {
   try {
     const {
       doctor_id,
@@ -4196,7 +4005,7 @@ app.post('/api/accounting/invoices/issue', async (req, res) => {
 // ==========================================================
 // 3) تسجيل دفعة مالية وربطها بفاتورة واحدة
 // ==========================================================
-app.post('/api/accounting/payments', async (req, res) => {
+app.post('/api/accounting/payments', requireAdmin, async (req, res) => {
   const {
     invoice_id,
     amount,
@@ -4439,7 +4248,7 @@ app.post('/api/accounting/payments', async (req, res) => {
 // ==========================================================
 // 💳 جلب سجل التحويلات مع بيانات الفاتورة والطبيب
 // ==========================================================
-app.get('/api/accounting/payments', async (req, res) => {
+app.get('/api/accounting/payments', requireAdmin, async (req, res) => {
   try {
     const doctorId = req.query.doctor_id
       ? Number(req.query.doctor_id)
