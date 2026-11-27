@@ -348,12 +348,6 @@ app.post('/api/send-bulk-notification', requireAdmin, async (req, res) => {
 // ===============================
 // Dynamic XML Sitemap
 // ===============================
-// ===============================
-// Dynamic XML Sitemap (SEO Friendly with Doctor Names & Specialties)
-// ===============================
-// ===============================
-// Dynamic XML Sitemap (Doctor Profiles + Specialty & City Category Pages)
-// ===============================
 // ======================================================
 // SEO SITEMAPS - منصة دكتور
 // ======================================================
@@ -412,7 +406,15 @@ const getActiveDoctorsForSitemap = async () => {
 
         const { data, error } = await supabase
             .from('doctors')
-            .select('id, name, title, specialty, city, area')
+            .select(`
+                id,
+                name,
+                title,
+                specialty,
+                additional_specialty,
+                city,
+                area
+            `)
             .eq('is_active', true)
             .order('id', { ascending: true })
             .range(from, from + pageSize - 1);
@@ -434,7 +436,9 @@ const getActiveDoctorsForSitemap = async () => {
         from += pageSize;
     }
 
-    console.log(`✅ Sitemap: loaded ${allDoctors.length} active doctors`);
+    console.log(
+        `✅ Sitemap: loaded ${allDoctors.length} active doctors`
+    );
 
     return allDoctors;
 };
@@ -574,57 +578,54 @@ app.get('/sitemap-categories.xml', async (req, res) => {
 
         doctors.forEach((doctor) => {
 
-            if (!doctor.specialty) return;
+            // التخصص الأساسي والإضافي
+            const specialties = [
+                doctor.specialty,
+                doctor.additional_specialty
+            ]
+                .filter(Boolean)
+                .map(s => String(s).trim())
+                .filter(Boolean);
 
-            const specialtySlug =
-                encodeURIComponent(
-                    slugifyArabic(doctor.specialty)
+            // إزالة التكرار إذا كان التخصصان متطابقين
+            const uniqueSpecialties = [...new Set(specialties)];
+
+            uniqueSpecialties.forEach((specialty) => {
+
+                const specialtySlug = encodeURIComponent(
+                    slugifyArabic(specialty)
                 );
 
-            // -------------------------------
-            // صفحة التخصص
-            // /doctors/باطنة
-            // -------------------------------
+                // صفحة التخصص
+                categoryPages.add(
+                    `/doctors/${specialtySlug}`
+                );
 
-            categoryPages.add(
-                `/doctors/${specialtySlug}`
-            );
+                // صفحة التخصص + المحافظة
+                if (doctor.city) {
 
-
-            // -------------------------------
-            // صفحة التخصص + المحافظة
-            // -------------------------------
-
-            if (doctor.city) {
-
-                const citySlug =
-                    encodeURIComponent(
+                    const citySlug = encodeURIComponent(
                         slugifyArabic(doctor.city)
                     );
 
-                categoryPages.add(
-                    `/doctors/${specialtySlug}/${citySlug}`
-                );
+                    categoryPages.add(
+                        `/doctors/${specialtySlug}/${citySlug}`
+                    );
 
+                    // صفحة التخصص + المحافظة + المنطقة
+                    if (doctor.area) {
 
-                // -------------------------------
-                // صفحة التخصص + المحافظة + المنطقة
-                // -------------------------------
-
-                if (doctor.area) {
-
-                    const areaSlug =
-                        encodeURIComponent(
+                        const areaSlug = encodeURIComponent(
                             slugifyArabic(doctor.area)
                         );
 
-                    categoryPages.add(
-                        `/doctors/${specialtySlug}/${citySlug}/${areaSlug}`
-                    );
+                        categoryPages.add(
+                            `/doctors/${specialtySlug}/${citySlug}/${areaSlug}`
+                        );
+                    }
                 }
-            }
+            });
         });
-
 
         const urls = [];
 
@@ -640,7 +641,6 @@ app.get('/sitemap-categories.xml', async (req, res) => {
 
         });
 
-
         const sitemap = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
 ${urls.join('\n')}
@@ -648,6 +648,10 @@ ${urls.join('\n')}
 
         res.set('Content-Type', 'application/xml; charset=utf-8');
         res.send(sitemap);
+
+        console.log(
+            `✅ Categories Sitemap: generated ${categoryPages.size} pages`
+        );
 
     } catch (error) {
 
@@ -658,7 +662,6 @@ ${urls.join('\n')}
         );
     }
 });
-
 
 // ======================================================
 // 4. SERVICES + MAIN PAGES SITEMAP
@@ -1792,25 +1795,36 @@ app.get(/^\/doctors\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/, async (req, res) 
         // جلب الأطباء النشطين من Supabase
         const doctors = await getActiveDoctorsForSitemap();
 
-        // مطابقة التخصص والمحافظة والمنطقة مع الرابط
-        const matchingDoctors = doctors.filter(doctor => {
-            const specialtyMatch =
-                slugifyArabic(doctor.specialty) === specialtySlug;
+// مطابقة التخصص الأساسي أو الإضافي مع الرابط
+const getMatchedSpecialty = (doctor) => {
+    const specialties = [
+        doctor.specialty,
+        doctor.additional_specialty
+    ].filter(Boolean);
 
-            const cityMatch = !citySlug ||
-                slugifyArabic(doctor.city) === citySlug;
+    return specialties.find(specialty =>
+        slugifyArabic(specialty) === specialtySlug
+    ) || '';
+};
 
-            const areaMatch = !areaSlug ||
-                slugifyArabic(doctor.area) === areaSlug;
+const matchingDoctors = doctors.filter(doctor => {
+    const specialtyMatch = Boolean(getMatchedSpecialty(doctor));
 
-            return specialtyMatch && cityMatch && areaMatch;
-        });
+    const cityMatch = !citySlug ||
+        slugifyArabic(doctor.city) === citySlug;
+
+    const areaMatch = !areaSlug ||
+        slugifyArabic(doctor.area) === areaSlug;
+
+    return specialtyMatch && cityMatch && areaMatch;
+});
+
 
         if (matchingDoctors.length === 0) {
             return res.status(404).send('Page not found');
         }
 
-        const specialty = matchingDoctors[0].specialty;
+       const specialty = getMatchedSpecialty(matchingDoctors[0]);
         const city = citySlug ? matchingDoctors[0].city : '';
         const area = areaSlug ? matchingDoctors[0].area : '';
 
