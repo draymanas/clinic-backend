@@ -963,10 +963,21 @@ const normalizeFee = (value) => {
 
 app.post('/register-doctor', upload.single('image'), async (req, res) => {
     try {
-        const { 
-            name, mobile, specialty, fee, availability, 
-            address, personal_mobile, title, city, area, bio, password
-        } = req.body;
+       const { 
+    name,
+    mobile,
+    specialty,
+    additional_specialty,
+    fee,
+    availability,
+    address,
+    personal_mobile,
+    title,
+    city,
+    area,
+    bio,
+    password
+} = req.body;
         const normalizedFee = normalizeFee(fee);
         
         let image_url = '';
@@ -1001,8 +1012,9 @@ app.post('/register-doctor', upload.single('image'), async (req, res) => {
         // 🌟 2. تخزين البيانات والرابط السحابي الجديد في قاعدة البيانات (PostgreSQL / Supabase)
         const query = `
             INSERT INTO doctors 
-            (name, mobile, specialty, fee, availability, address, personal_mobile, title, city, area, bio, password, image_url, is_active) 
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) 
+            (name, mobile, specialty, additional_specialty, fee, availability, address, personal_mobile, title, city, area, bio, password, image_url, is_active) 
+            VALUES (        $1, $2, $3, $4, $5, $6, $7, $8,
+        $9, $10, $11, $12, $13, $14, $15) 
             RETURNING *`;
 
         // إرسال القيم الـ 14 بدقة
@@ -1010,17 +1022,18 @@ app.post('/register-doctor', upload.single('image'), async (req, res) => {
             name,                  // $1
             mobile,                // $2
             specialty,             // $3
-            normalizedFee,         // $4
-            availability,          // $5
-            address,               // $6
-            personal_mobile,       // $7
-            title,                 // $8
-            city,                  // $9
-            area,                  // $10
-            bio,                   // $11  
-            password || '1234',    // $12
-            image_url,             // $13 (رابط Cloudinary الآمن)
-            false                  // $14 (قيمة is_active الافتراضية في انتظار تفعيل الإدارة)
+            additional_specialty,  // $4
+            normalizedFee,         // $5
+            availability,          // $6
+            address,               // $7
+            personal_mobile,       // $8
+            title,                 // $9
+            city,                  // $10
+            area,                  // $11
+            bio,                   // $12
+            password || '1234',    // $13
+            image_url,             // $14 (رابط Cloudinary الآمن)
+            false                  // $15 (قيمة is_active الافتراضية في انتظار تفعيل الإدارة)
         ]; 
 
         const result = await pool.query(query, values);
@@ -1151,20 +1164,21 @@ app.put('/api/update-doctor/:id', upload.single('image'), async (req, res) => {
         // =========================================================
         // 1. استخراج البيانات المرسلة
         // =========================================================
-        const {
-            name,
-            specialty,
-            fee,
-            availability,
-            address,
-            title,
-            mobile,
-            personal_mobile,
-            city,
-            area,
-            bio,
-            password
-        } = req.body;
+       const {
+    name,
+    specialty,
+    additional_specialty,
+    fee,
+    availability,
+    address,
+    title,
+    mobile,
+    personal_mobile,
+    city,
+    area,
+    bio,
+    password
+} = req.body;
 
 
         // =========================================================
@@ -1289,50 +1303,55 @@ app.put('/api/update-doctor/:id', upload.single('image'), async (req, res) => {
         // إذا أرسل الطبيب قيمة جديدة استخدمها
         // وإذا لم يرسل قيمة احتفظ بالقيمة القديمة
         // =========================================================
+const query = `
+    UPDATE doctors
+    SET
+        name = COALESCE($1, name),
+        specialty = COALESCE($2, specialty),
+        fee = COALESCE($3, fee),
+        mobile = COALESCE($4, mobile),
+        availability = COALESCE($5, availability),
+        address = COALESCE($6, address),
+        personal_mobile = COALESCE($7, personal_mobile),
+        title = COALESCE($8, title),
+        city = COALESCE($9, city),
+        area = COALESCE($10, area),
+        image_url = COALESCE($11, image_url),
+        bio = COALESCE($12, bio),
+        password = COALESCE($13, password),
 
-        const query = `
-            UPDATE doctors
-            SET
-                name = COALESCE($1, name),
-                specialty = COALESCE($2, specialty),
-                fee = COALESCE($3, fee),
-                mobile = COALESCE($4, mobile),
-                availability = COALESCE($5, availability),
-                address = COALESCE($6, address),
-                personal_mobile = COALESCE($7, personal_mobile),
-                title = COALESCE($8, title),
-                city = COALESCE($9, city),
-                area = COALESCE($10, area),
-                image_url = COALESCE($11, image_url),
-                bio = COALESCE($12, bio),
-                password = COALESCE($13, password)
+        additional_specialty = CASE
+            WHEN $14 = TRUE THEN NULLIF($15, '')
+            ELSE additional_specialty
+        END
 
-            WHERE id = $14
+    WHERE id = $16
 
-            RETURNING *
-        `;
+    RETURNING *
+`;
 
+const values = [
+    keepOldValue(name),                         // $1
+    keepOldValue(specialty),                    // $2
+    normalizedFee,                              // $3
+    keepOldValue(mobile),                       // $4
+    keepOldValue(availability),                 // $5
+    keepOldValue(address),                      // $6
+    keepOldValue(personal_mobile),              // $7
+    keepOldValue(title),                        // $8
+    keepOldValue(city),                         // $9
+    keepOldValue(area),                         // $10
+    newImageUrl,                                // $11
+    keepOldValue(bio),                          // $12
+    keepOldValue(password),                     // $13
 
-        // =========================================================
-        // 6. القيم
-        // =========================================================
+    additional_specialty !== undefined,         // $14
+    additional_specialty === undefined
+        ? null
+        : String(additional_specialty).trim(),  // $15
 
-        const values = [
-            keepOldValue(name),             // $1
-            keepOldValue(specialty),        // $2
-            normalizedFee,                  // $3
-            keepOldValue(mobile),           // $4
-            keepOldValue(availability),     // $5
-            keepOldValue(address),          // $6
-            keepOldValue(personal_mobile),  // $7
-            keepOldValue(title),            // $8
-            keepOldValue(city),             // $9
-            keepOldValue(area),             // $10
-            newImageUrl,                    // $11
-            keepOldValue(bio),              // $12
-            keepOldValue(password),         // $13
-            id                              // $14
-        ];
+    id                                          // $16
+];
 
 
         // =========================================================
