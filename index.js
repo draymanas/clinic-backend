@@ -1188,17 +1188,29 @@ app.put('/api/update-doctor/:id', upload.single('image'), async (req, res) => {
         // 2. دالة لتحويل الحقول الفارغة إلى null
         //    حتى لا تمسح البيانات القديمة
         // =========================================================
-        const keepOldValue = (value) => {
-            if (
-                value === undefined ||
-                value === null ||
-                String(value).trim() === ''
-            ) {
-                return null;
-            }
+        const VALID_CITIES = new Set([
+    'القاهرة', 'الجيزة', 'الإسكندرية', 'القليوبية', 'الشرقية', 'الدقهلية',
+    'الغربية', 'المنوفية', 'البحيرة', 'كفر الشيخ', 'الفيوم', 'بني سويف',
+    'المنيا', 'أسيوط', 'سوهاج', 'قنا', 'الأقصر', 'أسوان',
+    'البحر الأحمر', 'جنوب سيناء', 'شمال سيناء', 'مطروح', 'الوادي الجديد',
+    'بورسعيد', 'الإسماعيلية', 'السويس', 'دمياط'
+]);
 
-            return value;
-        };
+const keepOldValue = (value) => {
+    if (value === undefined || value === null) return null;
+    const trimmed = String(value).trim();
+    if (!trimmed || trimmed === 'undefined' || trimmed === 'null' || trimmed === 'الكل') {
+        return null;
+    }
+    return trimmed;
+};
+
+const keepOldValidCity = (value) => {
+    const clean = keepOldValue(value);
+    if (!clean) return null;
+    // لا تستبدل المحافظة القديمة إلا إذا كانت القيمة المرسلة محافظة حقيقية وليست عنواناً
+    return VALID_CITIES.has(clean) ? clean : null;
+};
 
 
         // =========================================================
@@ -1342,7 +1354,7 @@ const values = [
     keepOldValue(address),                      // $6
     keepOldValue(personal_mobile),              // $7
     keepOldValue(title),                        // $8
-    keepOldValue(city),                         // $9
+    keepOldValidCity(city),                         // $9
     keepOldValue(area),                         // $10
     newImageUrl,                                // $11
     keepOldValue(bio),                          // $12
