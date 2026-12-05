@@ -2763,15 +2763,26 @@ const sendBookingAlert = async (bookingData) => {
             bookingData.time ||
             '';
 
-        // ==========================================
-        // 4. تجهيز رسالة Telegram
-        // ==========================================
 
-        const message = `
-📅 تنبيه: حجز مريض جديد! 📅
+// ==========================================
+// 4. تجهيز رسالة Telegram
+// ==========================================
+
+const message = `
+🌟 *منصة دكتور | إشعار حجز جديد*
+
+عزيزي الطبيب *د. ${doctorName}*،
+
+يسعدنا إبلاغكم بأنه تم تسجيل حجز جديد في عيادتكم من خلال موقع منصة دكتور.
+
+🌐 https://www.doctoreg.online/
+
+━━━━━━━━━━━━━━━━
+📋 *بيانات الحجز*
+━━━━━━━━━━━━━━━━
 
 👤 اسم المريض: ${patientName}
-📞 موبايل المريض: ${patientMobile}
+📞 رقم هاتف المريض: ${patientMobile}
 
 👨‍⚕️ اسم الطبيب: ${doctorName}
 🆔 كود الطبيب: ${doctorInfo?.id || doctorId || 'غير محدد'}
@@ -2781,11 +2792,18 @@ const sendBookingAlert = async (bookingData) => {
 📍 المنطقة: ${area}
 🏙️ المحافظة: ${city}
 
-📆 تاريخ الحجز: ${bookingDate}
-${bookingTime ? `⏰ الساعة: ${bookingTime}` : ''}
+📅 تاريخ الحجز: ${bookingDate}
+${bookingTime ? `⏰ موعد الحجز: ${bookingTime}` : ''}
 
-يرجى مراجعة المواعيد في لوحة التحكم.
-        `.trim();
+━━━━━━━━━━━━━━━━
+
+نرجو مراجعة الحجز والتأكد من تسجيل الموعد في جدول العيادة.
+
+مع خالص تمنياتنا لكم بدوام النجاح والتوفيق 🌹
+
+*فريق منصة دكتور*
+`.trim();
+
 
         // ==========================================
         // 5. إرسال التنبيه
@@ -2798,10 +2816,11 @@ ${bookingTime ? `⏰ الساعة: ${bookingTime}` : ''}
                 headers: {
                     'Content-Type': 'application/json'
                 },
-                body: JSON.stringify({
-                    chat_id: chatId,
-                    text: message
-                })
+               body: JSON.stringify({
+    chat_id: chatId,
+    text: message,
+    parse_mode: 'Markdown'
+})
             }
         );
 
