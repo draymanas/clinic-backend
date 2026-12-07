@@ -867,6 +867,80 @@ ${urls.join('\n')}
    }
  });
 
+// ==========================================
+// 🔐 تسجيل دخول الطبيب مباشرة من قاعدة البيانات
+// ==========================================
+const normalizeLoginDigits = (val) => {
+    if (val === undefined || val === null) return '';
+    return String(val)
+        .trim()
+        .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+        .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06F0));
+};
+
+app.post('/api/doctor/login', async (req, res) => {
+    try {
+        const cleanId = normalizeLoginDigits(req.body?.id);
+        const cleanMobile = normalizeLoginDigits(req.body?.mobile).replace(/\s+/g, '');
+        const cleanPassword = String(req.body?.password ?? '').trim();
+
+        const doctorId = parseInt(cleanId, 10);
+
+        if (!Number.isInteger(doctorId) || !cleanMobile || !cleanPassword) {
+            return res.status(400).json({
+                success: false,
+                message: 'يرجى إدخال كود الطبيب ورقم الموبايل وكلمة المرور'
+            });
+        }
+
+        const result = await pool.query(
+            'SELECT * FROM doctors WHERE id = $1 LIMIT 1',
+            [doctorId]
+        );
+
+        if (result.rows.length === 0) {
+            return res.status(401).json({
+                success: false,
+                message: 'عذراً، كود الطبيب غير مسجل'
+            });
+        }
+
+        const doc = result.rows[0];
+        const dbMobile = normalizeLoginDigits(doc.mobile).replace(/\s+/g, '');
+        const dbPersonalMobile = normalizeLoginDigits(doc.personal_mobile).replace(/\s+/g, '');
+        const dbPassword = String(doc.password ?? '').trim();
+
+        const mobileMatches = cleanMobile === dbMobile || (dbPersonalMobile && cleanMobile === dbPersonalMobile);
+        const passwordMatches = cleanPassword === dbPassword;
+
+        if (!mobileMatches || !passwordMatches) {
+            return res.status(401).json({
+                success: false,
+                message: 'عذراً، رقم الموبايل أو كلمة المرور غير صحيحة'
+            });
+        }
+
+        if (!doc.is_active) {
+            return res.status(403).json({
+                success: false,
+                message: 'الحساب مسجل بالفعل ولكنه في انتظار تفعيل الإدارة'
+            });
+        }
+
+        const { password: _, ...safeDoctor } = doc;
+
+        return res.json({
+            success: true,
+            doctor: safeDoctor
+        });
+    } catch (err) {
+        console.error('❌ خطأ في تسجيل دخول الطبيب:', err);
+        return res.status(500).json({
+            success: false,
+            message: 'حدث خطأ في السيرفر أثناء تسجيل الدخول'
+        });
+    }
+});
 
 // --- 2. قسم الأطباء (Doctors) ---
 
