@@ -396,51 +396,77 @@ const generateDoctorSlug = (doc) => {
 // باستخدام Pagination لتجاوز حد Supabase
 // ======================================================
 
+let cachedSitemapDoctors = null;
+let cachedSitemapDoctorsAt = 0;
+let sitemapDoctorsFetchPromise = null;
+const SITEMAP_CACHE_TTL_MS = 10 * 60 * 1000; // تحديث الكاش كل 10 دقائق
+
 const getActiveDoctorsForSitemap = async () => {
+    const now = Date.now();
 
-    const allDoctors = [];
-    const pageSize = 500;
-    let from = 0;
-
-    while (true) {
-
-        const { data, error } = await supabase
-            .from('doctors')
-            .select(`
-                id,
-                name,
-                title,
-                specialty,
-                additional_specialty,
-                city,
-                area
-            `)
-            .eq('is_active', true)
-            .order('id', { ascending: true })
-            .range(from, from + pageSize - 1);
-
-        if (error) {
-            throw error;
-        }
-
-        if (!data || data.length === 0) {
-            break;
-        }
-
-        allDoctors.push(...data);
-
-        if (data.length < pageSize) {
-            break;
-        }
-
-        from += pageSize;
+    // إذا الكاش ما زال صالحاً، أرجعه فوراً بدون أي استعلام لـ Supabase
+    if (cachedSitemapDoctors && (now - cachedSitemapDoctorsAt) < SITEMAP_CACHE_TTL_MS) {
+        return cachedSitemapDoctors;
     }
 
-    console.log(
-        `✅ Sitemap: loaded ${allDoctors.length} active doctors`
-    );
+    // إذا كان هناك طلب جارٍ حالياً بالفعل، انتظر نفس الطلب بدلاً من تكراره
+    if (sitemapDoctorsFetchPromise) {
+        return sitemapDoctorsFetchPromise;
+    }
 
-    return allDoctors;
+    sitemapDoctorsFetchPromise = (async () => {
+        try {
+            const allDoctors = [];
+            const pageSize = 500;
+            let from = 0;
+
+            while (true) {
+                const { data, error } = await supabase
+                    .from('doctors')
+                    .select(`
+                        id,
+                        name,
+                        title,
+                        specialty,
+                        additional_specialty,
+                        city,
+                        area
+                    `)
+                    .eq('is_active', true)
+                    .order('id', { ascending: true })
+                    .range(from, from + pageSize - 1);
+
+                if (error) {
+                    throw error;
+                }
+
+                if (!data || data.length === 0) {
+                    break;
+                }
+
+                allDoctors.push(...data);
+
+                if (data.length < pageSize) {
+                    break;
+                }
+
+                from += pageSize;
+            }
+
+            cachedSitemapDoctors = allDoctors;
+            cachedSitemapDoctorsAt = Date.now();
+
+            console.log(
+                `✅ Sitemap: loaded ${allDoctors.length} active doctors`
+            );
+
+            return allDoctors;
+        } finally {
+            sitemapDoctorsFetchPromise = null;
+        }
+    })();
+
+    return sitemapDoctorsFetchPromise;
 };
 
 
