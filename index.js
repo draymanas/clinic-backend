@@ -2656,7 +2656,7 @@ if (adminToken) {
     mobile: mobile,
     doctor_name: doctor_name,
     booking_date: appointment_date,
-
+    appointment_time: appointment_time || req.body?.booking_time || req.body?.time || req.body?.slot || '',
     // كود الطبيب المرتبط بالحجز المحفوظ
     doctor_id: result.rows[0].doctor_id
 });
