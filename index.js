@@ -2395,13 +2395,20 @@ app.post('/book-appointment', async (req, res) => {
         fcm_token
     } = req.body;
     try {
+        const finalAppointmentTime =
+            appointment_time ||
+            req.body?.booking_time ||
+            req.body?.time ||
+            req.body?.slot ||
+            null;
+
         // 1. حفظ الحجز في قاعدة البيانات
         const result = await pool.query(
             `INSERT INTO appointments 
-            (doctor_id, doctor_name, patient_name, mobile, booking_date, price, status, fcm_token) 
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8) 
+            (doctor_id, doctor_name, patient_name, mobile, booking_date, appointment_time, price, status, fcm_token) 
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) 
             RETURNING *`,
-            [doctor_id, doctor_name, patient_name, mobile, appointment_date, price, 'pending', fcm_token]
+            [doctor_id, doctor_name, patient_name, mobile, appointment_date, finalAppointmentTime, price, 'pending', fcm_token]
         );
  
         // 2. جلب التوكن الخاص بالطبيب
