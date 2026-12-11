@@ -1,6 +1,5 @@
 require('dotenv').config(); // ده المحرك اللي بيسحب البيانات من ملف الـ .env
-const compression = require('compression');
-app.use(compression()); // إضافة التحسين
+
 const express = require('express');
 const crypto = require('crypto');
 const cors = require('cors'); // تأكد من وجود هذا السطر
@@ -9,6 +8,8 @@ const admin = require('firebase-admin');
 //const { getMessaging } = require('firebase-admin/messaging'); // أضف هذا السطر
 const { createClient } = require('@supabase/supabase-js');
 const axios = require('axios'); // ضيف السطر ده فوق خالص في أول الملف 
+const compression = require('compression');
+app.use(compression()); // إضافة التحسين
 // بيانات الربط (هتلاقيها في إعدادات سوبابيز عندك - API Settings)
 const supabaseUrl = process.env.SUPABASE_URL;
 const supabaseKey = process.env.SUPABASE_KEY;
