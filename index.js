@@ -572,10 +572,11 @@ app.get('/sitemap-doctors.xml', async (req, res) => {
 
             urls.push(
                 createSitemapUrl(
-                    `${SITEMAP_BASE_URL}/dr/${doctorSlug}`,
-                    'weekly',
-                    '0.8'
-                )
+    `${SITEMAP_BASE_URL}/dr/${doctorSlug}`,
+    'weekly',
+    '0.8',
+    '2026-12-11T21:00:00.000Z'
+)
             );
 
         });
@@ -669,10 +670,11 @@ app.get('/sitemap-categories.xml', async (req, res) => {
 
             urls.push(
                 createSitemapUrl(
-                    `${SITEMAP_BASE_URL}${path}`,
-                    'weekly',
-                    '0.9'
-                )
+    `${SITEMAP_BASE_URL}${path}`,
+    'weekly',
+    '0.9',
+    '2026-12-11T21:00:00.000Z'
+)
             );
 
         });
@@ -716,7 +718,8 @@ app.get('/sitemap-services.xml', (req, res) => {
         createSitemapUrl(
             `${SITEMAP_BASE_URL}/`,
             'daily',
-            '1.0'
+            '1.0',
+            '2026-12-11T21:00:00.000Z'
         )
     );
 
@@ -724,7 +727,7 @@ app.get('/sitemap-services.xml', (req, res) => {
         createSitemapUrl(
             `${SITEMAP_BASE_URL}/search`,
             'daily',
-            '0.9'
+            '0.9',
         )
     );
 
