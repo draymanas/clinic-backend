@@ -1,4 +1,6 @@
 require('dotenv').config(); // ده المحرك اللي بيسحب البيانات من ملف الـ .env
+const compression = require('compression');
+app.use(compression()); // إضافة التحسين
 const express = require('express');
 const crypto = require('crypto');
 const cors = require('cors'); // تأكد من وجود هذا السطر
@@ -430,7 +432,14 @@ const getActiveDoctorsForSitemap = async () => {
                         specialty,
                         additional_specialty,
                         city,
-                        area
+                        area,
+                        fee,
+                        address,
+                        image_url,
+                        sort_order,
+                        featured,
+                        rating,
+                        rating_count
                     `)
                     .eq('is_active', true)
                     .order('id', { ascending: true })
@@ -973,7 +982,8 @@ app.post('/api/doctor/login', async (req, res) => {
 app.get('/doctors', async (req, res) => {
     try {
         const result = await pool.query('SELECT * FROM doctors ORDER BY id DESC');
-        res.json(result.rows);
+        const safeDoctors = result.rows.map(({ password, fcm_token, ...rest }) => rest);
+        res.json(safeDoctors);
     } catch (err) {
         console.error("❌ خطأ في جلب الأطباء:", err);
         res.status(500).json({ error: "فشل جلب البيانات" });
@@ -1713,6 +1723,38 @@ updatedHtml = updatedHtml.replace(
   );
 
 
+// ⭐ بناء Physician Schema + التقييمات لظهور النجوم والسعر في جوجل
+  const physicianSchema = {
+    "@context": "https://schema.org",
+    "@type": "Physician",
+    "name": `دكتور ${doctorName}`,
+    "url": canonicalUrl,
+    "image": doctorPhoto,
+    "medicalSpecialty": specialty,
+    "description": ogDescription,
+    ...(doctor.fee ? { "priceRange": `${doctor.fee} EGP` } : {}),
+    ...(doctor.mobile ? { "telephone": String(doctor.mobile) } : {}),
+    "address": {
+      "@type": "PostalAddress",
+      "streetAddress": doctor.address || locationText,
+      "addressLocality": area || city || "مصر",
+      "addressRegion": city || "مصر",
+      "addressCountry": "EG"
+    }
+  };
+
+  if (Number(doctor.rating_count) > 0 && Number(doctor.rating) > 0) {
+    physicianSchema.aggregateRating = {
+      "@type": "AggregateRating",
+      "ratingValue": Number(doctor.rating),
+      "reviewCount": Number(doctor.rating_count),
+      "bestRating": 5,
+      "worstRating": 1
+    };
+  }
+
+  const safePhysicianJson = JSON.stringify(physicianSchema).replace(/</g, '\\u003c');
+
   // بيانات الطبيب الخاصة بالمشاركة ومحركات البحث
   const metaTags = `
     <link rel="canonical" href="${safeUrl}" />
@@ -1734,13 +1776,15 @@ updatedHtml = updatedHtml.replace(
     <meta name="twitter:url" content="${safeUrl}" />
     <meta name="twitter:description" content="${safeDescription}" />
     <meta name="twitter:image" content="${safeImage}" />
+
+    <script type="application/ld+json">${safePhysicianJson}</script>
   `;
 
   // إدراج البيانات داخل head قبل إغلاقه
-return updatedHtml.replace(
-  /<\/head>/i,
-  `${metaTags}\n</head>`
-);
+  return updatedHtml.replace(
+    /<\/head>/i,
+    `${metaTags}\n</head>`
+  );
 }
 
 
@@ -1892,11 +1936,30 @@ app.get(['/d/:slugOrId', '/ayman', '/d/ayman'], async (req, res, next) => {
   }
 });
 
-
 // ======================================================
-// SEO HTML لصفحات دليل الأطباء
+// SEO HTML لصفحات دليل الأطباء (SSR Snapshot + Rich Schemas)
 // /doctors/:specialty/:city?/:area?
 // ======================================================
+
+let cachedFrontendShellHtml = null;
+let cachedFrontendShellAt = 0;
+const FRONTEND_SHELL_TTL_MS = 15 * 60 * 1000; // كاش لقالب Vercel لمدة 15 دقيقة لتسريع الزحف
+
+const getFrontendShellHtml = async () => {
+    const now = Date.now();
+    if (cachedFrontendShellHtml && (now - cachedFrontendShellAt) < FRONTEND_SHELL_TTL_MS) {
+        return cachedFrontendShellHtml;
+    }
+
+    const frontendResponse = await axios.get(
+        'https://www.doctoreg.online/',
+        { timeout: 15000 }
+    );
+
+    cachedFrontendShellHtml = frontendResponse.data;
+    cachedFrontendShellAt = Date.now();
+    return cachedFrontendShellHtml;
+};
 
 app.get(/^\/doctors\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/, async (req, res) => {
     try {
@@ -1904,116 +1967,216 @@ app.get(/^\/doctors\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/, async (req, res) 
         const citySlug = decodeURIComponent(req.params[1] || '');
         const areaSlug = decodeURIComponent(req.params[2] || '');
 
-        // جلب الأطباء النشطين من Supabase
+        // جلب الأطباء النشطين من الكاش
         const doctors = await getActiveDoctorsForSitemap();
 
-// مطابقة التخصص الأساسي أو الإضافي مع الرابط
-const getMatchedSpecialty = (doctor) => {
-    const specialties = [
-        doctor.specialty,
-        doctor.additional_specialty
-    ].filter(Boolean);
+        // مطابقة التخصص الأساسي أو الإضافي مع الرابط
+        const getMatchedSpecialty = (doctor) => {
+            const specialties = [
+                doctor.specialty,
+                doctor.additional_specialty
+            ].filter(Boolean);
 
-    return specialties.find(specialty =>
-        slugifyArabic(specialty) === specialtySlug
-    ) || '';
-};
+            return specialties.find(s =>
+                slugifyArabic(s) === specialtySlug
+            ) || '';
+        };
 
-const matchingDoctors = doctors.filter(doctor => {
-    const specialtyMatch = Boolean(getMatchedSpecialty(doctor));
+        const matchingDoctors = doctors
+            .filter(doctor => {
+                const specialtyMatch = Boolean(getMatchedSpecialty(doctor));
+                const cityMatch = !citySlug || slugifyArabic(doctor.city) === citySlug;
+                const areaMatch = !areaSlug || slugifyArabic(doctor.area) === areaSlug;
+                return specialtyMatch && cityMatch && areaMatch;
+            })
+            .sort((a, b) => {
+                const orderA = a.sort_order ?? 999;
+                const orderB = b.sort_order ?? 999;
+                if (orderA !== orderB) return orderA - orderB;
 
-    const cityMatch = !citySlug ||
-        slugifyArabic(doctor.city) === citySlug;
+                const featDiff = (b.featured ? 1 : 0) - (a.featured ? 1 : 0);
+                if (featDiff !== 0) return featDiff;
 
-    const areaMatch = !areaSlug ||
-        slugifyArabic(doctor.area) === areaSlug;
-
-    return specialtyMatch && cityMatch && areaMatch;
-});
-
+                return (Number(b.rating) || 0) - (Number(a.rating) || 0);
+            });
 
         if (matchingDoctors.length === 0) {
             return res.status(404).send('Page not found');
         }
 
-       const specialty = getMatchedSpecialty(matchingDoctors[0]);
+        const specialty = getMatchedSpecialty(matchingDoctors[0]);
         const city = citySlug ? matchingDoctors[0].city : '';
         const area = areaSlug ? matchingDoctors[0].area : '';
+        const docCount = matchingDoctors.length;
+
+        const validFees = matchingDoctors
+            .map(d => Number(d.fee))
+            .filter(f => Number.isFinite(f) && f > 0);
+        const minFee = validFees.length > 0 ? Math.min(...validFees) : null;
+        const minFeePhrase = minFee ? ` (الكشف يبدأ من ${minFee} ج.م)` : '';
+
+        const locationLabel = area
+            ? `${area}، ${city}`
+            : city
+                ? city
+                : 'مصر';
 
         let pageTitle;
         let pageDesc;
+        let h1Title;
 
         if (area) {
-            pageTitle = `أفضل أطباء ${specialty} في ${area}، ${city} | منصة دكتور`;
-            pageDesc = `تصفح أطباء ${specialty} في ${area} بمحافظة ${city}. تعرف على بيانات العيادات وأسعار الكشف والمواعيد المتاحة واحجز موعدك عبر منصة دكتور.`;
+            h1Title = `أفضل ${docCount} دكتور ${specialty} في ${area}، ${city}`;
+            pageTitle = `${h1Title} - احجز أونلاين | منصة دكتور`;
+            pageDesc = `احجز الآن مع أفضل ${docCount} دكتور ${specialty} في ${area} (${city})${minFeePhrase}. قارن عناوين العيادات وتقييمات المرضى والمواعيد المتاحة واحجز مجاناً عبر منصة دكتور.`;
         } else if (city) {
-            pageTitle = `أفضل دكتور ${specialty} في ${city} | منصة دكتور`;
-           pageDesc = `ابحث عن أطباء ${specialty} في ${city}. اطلع على بيانات الأطباء وعناوين العيادات وأسعار الكشف الرسمية ومواعيد مؤكدة للحجز عبر منصة دكتور.`;
- } else {
-            pageTitle = `أفضل أطباء ${specialty} في مصر | منصة دكتور`;
-            pageDesc = `دليل أطباء ${specialty} في مصر. استعرض بيانات الأطباء والعيادات ومواعيد الكشف واحجز موعدك عبر منصة دكتور.`;
+            h1Title = `أفضل ${docCount} دكتور ${specialty} في ${city}`;
+            pageTitle = `${h1Title} - احجز أونلاين | منصة دكتور`;
+            pageDesc = `دليل أفضل ${docCount} دكتور ${specialty} في ${city}${minFeePhrase}. اطلع على بيانات العيادات وأسعار الكشف والتقييمات واحجز موعدك أونلاين مجاناً عبر منصة دكتور.`;
+        } else {
+            h1Title = `أفضل ${docCount} دكتور ${specialty} في مصر`;
+            pageTitle = `${h1Title} - دليل وحجز أونلاين | منصة دكتور`;
+            pageDesc = `ابحث واحجز مع أفضل ${docCount} دكتور ${specialty} في مصر${minFeePhrase}. تصفح العيادات في القاهرة والجيزة والإسكندرية وجميع المحافظات واحجز فوراً عبر منصة دكتور.`;
         }
 
-        const canonicalUrl =
-            `https://www.doctoreg.online${req.path}`;
+        let canonicalPath = `/doctors/${encodeURIComponent(slugifyArabic(specialty))}`;
+        if (city) canonicalPath += `/${encodeURIComponent(slugifyArabic(city))}`;
+        if (area) canonicalPath += `/${encodeURIComponent(slugifyArabic(area))}`;
+        const canonicalUrl = `https://www.doctoreg.online${canonicalPath}`;
 
-        // جلب HTML الأصلي من واجهة Vercel
-        const frontendResponse = await axios.get(
-            'https://www.doctoreg.online/',
-            { timeout: 15000 }
-        );
+        let html = await getFrontendShellHtml();
 
-        let html = frontendResponse.data;
-
-        const escapeHtml = value => String(value)
+        const escapeHtml = value => String(value ?? '')
             .replace(/&/g, '&amp;')
             .replace(/"/g, '&quot;')
             .replace(/</g, '&lt;')
             .replace(/>/g, '&gt;');
 
-        // تحديث عنوان الصفحة
-        html = html.replace(
-            /<title>[\s\S]*?<\/title>/i,
-            `<title>${escapeHtml(pageTitle)}</title>`
-        );
+        const safeJsonLd = obj => JSON.stringify(obj).replace(/</g, '\\u003c');
 
-// إزالة بيانات SEO القديمة
-html = html.replace(
-    /<meta\s+name=["']description["'][^>]*>/gi,
-    ''
-);
+        // 1. Breadcrumb Schema
+        const breadcrumbItems = [
+            { "@type": "ListItem", "position": 1, "name": "الرئيسية", "item": "https://www.doctoreg.online/" },
+            { "@type": "ListItem", "position": 2, "name": "دليل الأطباء", "item": "https://www.doctoreg.online/search" },
+            { "@type": "ListItem", "position": 3, "name": `أطباء ${specialty}`, "item": `https://www.doctoreg.online/doctors/${encodeURIComponent(slugifyArabic(specialty))}` }
+        ];
 
-html = html.replace(
-    /<link\s+rel=["']canonical["'][^>]*>/gi,
-    ''
-);
+        if (city) {
+            breadcrumbItems.push({
+                "@type": "ListItem",
+                "position": 4,
+                "name": `${specialty} في ${city}`,
+                "item": `https://www.doctoreg.online/doctors/${encodeURIComponent(slugifyArabic(specialty))}/${encodeURIComponent(slugifyArabic(city))}`
+            });
+        }
 
-// إزالة وسوم Open Graph القديمة
-html = html.replace(
-    /<meta\s+property=["']og:(title|description|url)["'][^>]*>/gi,
-    ''
-);
+        if (area) {
+            breadcrumbItems.push({
+                "@type": "ListItem",
+                "position": 5,
+                "name": `${specialty} في ${area}`,
+                "item": canonicalUrl
+            });
+        }
 
-// إزالة جميع وسوم Twitter القديمة التي سنعيد إنشاءها
-html = html.replace(
-    /<meta\s+(?:name|property)=["']twitter:(card|url|title|description|image)["'][^>]*>/gi,
-    ''
-);
+        const breadcrumbSchema = {
+            "@context": "https://schema.org",
+            "@type": "BreadcrumbList",
+            "itemListElement": breadcrumbItems
+        };
 
-// تحديث عنوان الصفحة الأساسي
-html = html.replace(
-    /<title>[\s\S]*?<\/title>/i,
-    `<title>${escapeHtml(pageTitle)}</title>`
-);
-        // إضافة بيانات SEO الجديدة
-const seoTags = `
+        // 2. ItemList Schema لأول 20 طبيباً
+        const topDoctors = matchingDoctors.slice(0, 20);
+        const itemListSchema = {
+            "@context": "https://schema.org",
+            "@type": "ItemList",
+            "name": h1Title,
+            "numberOfItems": docCount,
+            "itemListElement": topDoctors.map((doc, idx) => {
+                const docUrl = `https://www.doctoreg.online/dr/${generateDoctorSlug(doc)}`;
+                const docSchema = {
+                    "@type": "Physician",
+                    "name": `دكتور ${doc.name || ''}`.trim(),
+                    "url": docUrl,
+                    "medicalSpecialty": specialty,
+                    ...(doc.fee ? { "priceRange": `${doc.fee} EGP` } : {}),
+                    "address": {
+                        "@type": "PostalAddress",
+                        "streetAddress": doc.address || [doc.area, doc.city].filter(Boolean).join(' - ') || 'مصر',
+                        "addressLocality": doc.area || doc.city || 'مصر',
+                        "addressRegion": doc.city || 'مصر',
+                        "addressCountry": "EG"
+                    }
+                };
+
+                if (Number(doc.rating_count) > 0 && Number(doc.rating) > 0) {
+                    docSchema.aggregateRating = {
+                        "@type": "AggregateRating",
+                        "ratingValue": Number(doc.rating),
+                        "reviewCount": Number(doc.rating_count),
+                        "bestRating": 5,
+                        "worstRating": 1
+                    };
+                }
+
+                return {
+                    "@type": "ListItem",
+                    "position": idx + 1,
+                    "item": docSchema
+                };
+            })
+        };
+
+        // 3. FAQPage Schema (مطابقة للنص الظاهر في الـ SSR Snapshot)
+        const faqItems = [
+            {
+                q: `كم يبلغ عدد أطباء ${specialty} المتاحين في ${locationLabel} على منصة دكتور؟`,
+                a: `يتوفر حالياً ${docCount} طبيب متخصص في ${specialty} في ${locationLabel} يمكنك الاختيار من بينهم وحجز موعدك أونلاين فوراً.`
+            },
+            {
+                q: `كم سعر كشف دكتور ${specialty} في ${locationLabel}؟`,
+                a: minFee
+                    ? `تبدأ أسعار الكشف لدى أطباء ${specialty} في ${locationLabel} من ${minFee} ج.م، ويمكنك مقارنة سعر الكشف لكل طبيب قبل تأكيد الحجز.`
+                    : `تختلف أسعار الكشف حسب الدرجة العلمية للطبيب وموقع العيادة في ${locationLabel}، ويمكنك الاطلاع على السعر المحدد داخل بطاقة كل طبيب.`
+            },
+            {
+                q: `كيف أحجز موعداً مع أفضل دكتور ${specialty} في ${locationLabel}؟`,
+                a: `اختر الطبيب المناسب من القائمة أدناه ثم اضغط على صفحته، حدد اليوم والساعة المتاحة، وأدخل اسمك ورقم هاتفك لتأكيد الحجز مجاناً والدفع في العيادة.`
+            }
+        ];
+
+        const faqSchema = {
+            "@context": "https://schema.org",
+            "@type": "FAQPage",
+            "mainEntity": faqItems.map(item => ({
+                "@type": "Question",
+                "name": item.q,
+                "acceptedAnswer": {
+                    "@type": "Answer",
+                    "text": item.a
+                }
+            }))
+        };
+
+        // تنظيف الوسوم القديمة
+        html = html.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtml(pageTitle)}</title>`);
+        html = html.replace(/<meta\s+name=["']description["'][^>]*>/gi, '');
+        html = html.replace(/<link\s+rel=["']canonical["'][^>]*>/gi, '');
+        html = html.replace(/<meta\s+property=["']og:(title|description|url|image|type|site_name|locale)["'][^>]*>/gi, '');
+        html = html.replace(/<meta\s+(?:name|property)=["']twitter:(card|url|title|description|image)["'][^>]*>/gi, '');
+
+        const seoTags = `
     <meta name="description" content="${escapeHtml(pageDesc)}" />
     <link rel="canonical" href="${escapeHtml(canonicalUrl)}" />
 
     <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="ar_EG" />
+    <meta property="og:site_name" content="منصة دكتور" />
     <meta property="og:title" content="${escapeHtml(pageTitle)}" />
     <meta property="og:description" content="${escapeHtml(pageDesc)}" />
     <meta property="og:url" content="${escapeHtml(canonicalUrl)}" />
+    <meta property="og:image" content="https://www.doctoreg.online/logo512.png" />
 
     <!-- Twitter -->
     <meta name="twitter:card" content="summary_large_image" />
@@ -2021,9 +2184,69 @@ const seoTags = `
     <meta name="twitter:title" content="${escapeHtml(pageTitle)}" />
     <meta name="twitter:description" content="${escapeHtml(pageDesc)}" />
     <meta name="twitter:image" content="https://www.doctoreg.online/logo512.png" />
+
+    <!-- Structured Data -->
+    <script type="application/ld+json">${safeJsonLd(breadcrumbSchema)}</script>
+    <script type="application/ld+json">${safeJsonLd(itemListSchema)}</script>
+    <script type="application/ld+json">${safeJsonLd(faqSchema)}</script>
 `;
 
         html = html.replace('</head>', `${seoTags}\n</head>`);
+
+        // 4. SSR HTML Snapshot لمحركات البحث (يستبدله React تلقائياً للمستخدم)
+        const subLocations = !city
+            ? [...new Set(matchingDoctors.map(d => d.city).filter(Boolean))]
+            : !area
+                ? [...new Set(matchingDoctors.map(d => d.area).filter(Boolean))]
+                : [];
+
+        const subLocationLinksHtml = subLocations.slice(0, 30).map(loc => {
+            const href = !city
+                ? `/doctors/${encodeURIComponent(slugifyArabic(specialty))}/${encodeURIComponent(slugifyArabic(loc))}`
+                : `/doctors/${encodeURIComponent(slugifyArabic(specialty))}/${encodeURIComponent(slugifyArabic(city))}/${encodeURIComponent(slugifyArabic(loc))}`;
+            return `<a href="${href}" style="display:inline-block;margin:4px;padding:6px 12px;background:#eff6ff;color:#1d4ed8;border-radius:8px;text-decoration:none;">أطباء ${escapeHtml(specialty)} في ${escapeHtml(loc)}</a>`;
+        }).join('\n');
+
+        const doctorsHtmlList = topDoctors.map(doc => {
+            const docHref = `/dr/${generateDoctorSlug(doc)}`;
+            const docLoc = [doc.area, doc.city].filter(Boolean).join('، ');
+            return `
+            <article style="border:1px solid #e2e8f0;padding:16px;border-radius:12px;margin-bottom:12px;background:#fff;">
+                <h2 style="margin:0 0 6px;font-size:18px;">
+                    <a href="${docHref}" style="color:#0f172a;text-decoration:none;">دكتور ${escapeHtml(doc.name)}</a>
+                </h2>
+                <p style="margin:4px 0;color:#475569;">${escapeHtml(doc.title || 'طبيب')} ${escapeHtml(specialty)}</p>
+                ${docLoc ? `<p style="margin:4px 0;color:#334155;">📍 ${escapeHtml(docLoc)}${doc.address ? ` - ${escapeHtml(doc.address)}` : ''}</p>` : ''}
+                ${doc.fee ? `<p style="margin:4px 0;color:#16a34a;font-weight:bold;">💰 سعر الكشف: ${escapeHtml(doc.fee)} ج.م</p>` : ''}
+                <a href="${docHref}" style="display:inline-block;margin-top:8px;color:#2563eb;font-weight:bold;">عرض المواعيد والحجز الآن</a>
+            </article>`;
+        }).join('\n');
+
+        const faqHtml = faqItems.map(item => `
+            <div style="margin-bottom:12px;">
+                <h3 style="margin:0 0 4px;font-size:16px;color:#0f172a;">${escapeHtml(item.q)}</h3>
+                <p style="margin:0;color:#475569;">${escapeHtml(item.a)}</p>
+            </div>
+        `).join('\n');
+
+        const ssrSnapshot = `
+<div id="root">
+    <main dir="rtl" lang="ar" style="max-width:1100px;margin:0 auto;padding:20px;font-family:Arial,sans-serif;">
+        <nav aria-label="Breadcrumb" style="font-size:13px;margin-bottom:12px;">
+            <a href="/">الرئيسية</a> / <a href="/search">دليل الأطباء</a> / <span>${escapeHtml(h1Title)}</span>
+        </nav>
+        <h1 style="font-size:26px;color:#0f172a;margin:0 0 10px;">${escapeHtml(h1Title)}</h1>
+        <p style="color:#334155;line-height:1.7;margin-bottom:18px;">${escapeHtml(pageDesc)}</p>
+        ${subLocationLinksHtml ? `<section style="margin-bottom:20px;">${subLocationLinksHtml}</section>` : ''}
+        <section aria-label="قائمة الأطباء">${doctorsHtmlList}</section>
+        <section aria-label="أسئلة شائعة" style="margin-top:24px;padding:16px;background:#f8fafc;border-radius:12px;">
+            <h2 style="font-size:20px;margin:0 0 12px;">أسئلة شائعة عن أطباء ${escapeHtml(specialty)} في ${escapeHtml(locationLabel)}</h2>
+            ${faqHtml}
+        </section>
+    </main>
+</div>`;
+
+        html = html.replace(/<div\s+id=["']root["']\s*>\s*<\/div>/i, ssrSnapshot);
 
         res.set('Content-Type', 'text/html; charset=utf-8');
         res.set('Cache-Control', 'public, max-age=300');
