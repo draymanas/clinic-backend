@@ -368,7 +368,8 @@ const slugifyArabic = (text) => {
     return String(text)
         .trim()
         .replace(/[\/#?&\\:*"'<>|(),.]/g, '')
-        .replace(/\s+/g, '-');
+        .replace(/\s+/g, '-')
+        .replace(/-+/g, '-');
 };
 
 
