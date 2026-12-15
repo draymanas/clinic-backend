@@ -352,7 +352,7 @@ app.post('/api/send-bulk-notification', requireAdmin, async (req, res) => {
 // Dynamic XML Sitemap
 // ===============================
 // ======================================================
-// SEO SITEMAPS - منصة دكتور
+// SEO SITEMAPS - دكتور EG
 // ======================================================
 
 const SITEMAP_BASE_URL = 'https://www.doctoreg.online';
@@ -1697,7 +1697,7 @@ function injectDoctorMetaTags(html, doctor, reqId) {
   // تحديث عنوان الصفحة
 updatedHtml = updatedHtml.replace(
   /<title\b[^>]*>[\s\S]*?<\/title>/i,
-  `<title>${safeTitle} | منصة دكتور</title>`
+  `<title>${safeTitle} | دكتور EG</title>`
 );
 
   // إزالة الوسوم القديمة حتى لا تتكرر
@@ -1774,7 +1774,7 @@ updatedHtml = updatedHtml.replace(
     <meta property="og:image:alt" content="${safeTitle}" />
     <meta property="og:url" content="${safeUrl}" />
     <meta property="og:type" content="profile" />
-    <meta property="og:site_name" content="منصة دكتور" />
+    <meta property="og:site_name" content="دكتور EG" />
 
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="${safeTitle}" />
@@ -1847,7 +1847,7 @@ app.get(['/d/:slugOrId', '/ayman', '/d/ayman'], async (req, res, next) => {
   <meta property="og:image:height" content="630" />
   <meta property="og:url" content="https://www.doctoreg.online/d/ayman" />
   <meta property="og:type" content="profile" />
-  <meta property="og:site_name" content="منصة دكتور" />
+  <meta property="og:site_name" content="دكتور EG" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="${ogTitle}" />
   <meta name="twitter:description" content="${ogDescription}" />
@@ -1915,7 +1915,7 @@ app.get(['/d/:slugOrId', '/ayman', '/d/ayman'], async (req, res, next) => {
   <meta property="og:image:height" content="630" />
   <meta property="og:url" content="https://www.doctoreg.online/d/${id}" />
   <meta property="og:type" content="profile" />
-  <meta property="og:site_name" content="منصة دكتور" />
+  <meta property="og:site_name" content="دكتور EG" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="${ogTitle}" />
   <meta name="twitter:description" content="${ogDescription}" />
@@ -2032,16 +2032,16 @@ app.get(/^\/doctors\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/, async (req, res) 
 
         if (area) {
             h1Title = `أفضل ${docCount} دكتور ${specialty} في ${area}، ${city}`;
-            pageTitle = `${h1Title} - احجز أونلاين | منصة دكتور`;
-            pageDesc = `احجز الآن مع أفضل ${docCount} دكتور ${specialty} في ${area} (${city})${minFeePhrase}. قارن عناوين العيادات وتقييمات المرضى والمواعيد المتاحة واحجز مجاناً عبر منصة دكتور.`;
+            pageTitle = `${h1Title} - احجز أونلاين | دكتور EG`;
+            pageDesc = `احجز الآن مع أفضل ${docCount} دكتور ${specialty} في ${area} (${city})${minFeePhrase}. قارن عناوين العيادات وتقييمات المرضى والمواعيد المتاحة واحجز مجاناً عبر دكتور EG.`;
         } else if (city) {
             h1Title = `أفضل ${docCount} دكتور ${specialty} في ${city}`;
-            pageTitle = `${h1Title} - احجز أونلاين | منصة دكتور`;
-            pageDesc = `دليل أفضل ${docCount} دكتور ${specialty} في ${city}${minFeePhrase}. اطلع على بيانات العيادات وأسعار الكشف والتقييمات واحجز موعدك أونلاين مجاناً عبر منصة دكتور.`;
+            pageTitle = `${h1Title} - احجز أونلاين | دكتور EG`;
+            pageDesc = `دليل أفضل ${docCount} دكتور ${specialty} في ${city}${minFeePhrase}. اطلع على بيانات العيادات وأسعار الكشف والتقييمات واحجز موعدك أونلاين مجاناً عبر دكتور EG.`;
         } else {
             h1Title = `أفضل ${docCount} دكتور ${specialty} في مصر`;
-            pageTitle = `${h1Title} - دليل وحجز أونلاين | منصة دكتور`;
-            pageDesc = `ابحث واحجز مع أفضل ${docCount} دكتور ${specialty} في مصر${minFeePhrase}. تصفح العيادات في القاهرة والجيزة والإسكندرية وجميع المحافظات واحجز فوراً عبر منصة دكتور.`;
+            pageTitle = `${h1Title} - دليل وحجز أونلاين | دكتور EG`;
+            pageDesc = `ابحث واحجز مع أفضل ${docCount} دكتور ${specialty} في مصر${minFeePhrase}. تصفح العيادات في القاهرة والجيزة والإسكندرية وجميع المحافظات واحجز فوراً عبر دكتور EG.`;
         }
 
         let canonicalPath = `/doctors/${encodeURIComponent(slugifyArabic(specialty))}`;
@@ -2135,7 +2135,7 @@ app.get(/^\/doctors\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/, async (req, res) 
         // 3. FAQPage Schema (مطابقة للنص الظاهر في الـ SSR Snapshot)
         const faqItems = [
             {
-                q: `كم يبلغ عدد أطباء ${specialty} المتاحين في ${locationLabel} على منصة دكتور؟`,
+                q: `كم يبلغ عدد أطباء ${specialty} المتاحين في ${locationLabel} على دكتور EG؟`,
                 a: `يتوفر حالياً ${docCount} طبيب متخصص في ${specialty} في ${locationLabel} يمكنك الاختيار من بينهم وحجز موعدك أونلاين فوراً.`
             },
             {
@@ -2177,7 +2177,7 @@ app.get(/^\/doctors\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/, async (req, res) 
     <!-- Open Graph -->
     <meta property="og:type" content="website" />
     <meta property="og:locale" content="ar_EG" />
-    <meta property="og:site_name" content="منصة دكتور" />
+    <meta property="og:site_name" content="دكتور EG" />
     <meta property="og:title" content="${escapeHtml(pageTitle)}" />
     <meta property="og:description" content="${escapeHtml(pageDesc)}" />
     <meta property="og:url" content="${escapeHtml(canonicalUrl)}" />
@@ -2485,7 +2485,7 @@ app.get('/a/:slug', async (req, res) => {
     const description =
       article.seo_description ||
       article.summary ||
-      'اقرأ المقال الطبي على منصة دكتور';
+      'اقرأ المقال الطبي على دكتور EG';
 
     const image =
       article.image_url ||
@@ -2517,7 +2517,7 @@ app.get('/a/:slug', async (req, res) => {
   <meta name="description" content="${safeDescription}">
 
   <meta property="og:type" content="article">
-  <meta property="og:site_name" content="منصة دكتور">
+  <meta property="og:site_name" content="دكتور EG">
   <meta property="og:locale" content="ar_EG">
   <meta property="og:title" content="${safeTitle}">
   <meta property="og:description" content="${safeDescription}">
@@ -2539,7 +2539,7 @@ app.get('/a/:slug', async (req, res) => {
   <p>${safeDescription}</p>
   <p>
     <a href="${safeArticleUrl}">
-      اقرأ المقال كاملًا على منصة دكتور
+      اقرأ المقال كاملًا على دكتور EG
     </a>
   </p>
 </body>
@@ -3295,8 +3295,8 @@ app.post('/api/consultations', (req, res) => {
 
       const newRecord = {
         name: typeof name === 'string'
-          ? name.trim().slice(0, 200) || 'مستخدم منصة دكتور'
-          : 'مستخدم منصة دكتور',
+          ? name.trim().slice(0, 200) || 'مستخدم دكتور EG'
+          : 'مستخدم دكتور EG',
 
         phone: typeof phone === 'string'
           ? phone.trim().slice(0, 30)
