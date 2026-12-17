@@ -918,6 +918,62 @@ const normalizeLoginDigits = (val) => {
         .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06F0));
 };
 
+// ==========================================
+// 🔐 توقيع والتحقق من توكن الطبيب (للإعجاب والرد على التعليقات)
+// ==========================================
+const getDoctorTokenSecret = () =>
+    process.env.DOCTOR_TOKEN_SECRET || process.env.ADMIN_PASSWORD || process.env.SUPABASE_KEY;
+
+const signDoctorToken = (doctorId) => {
+    const payload = Buffer.from(
+        JSON.stringify({
+            doctorId: Number(doctorId),
+            exp: Date.now() + 30 * 24 * 60 * 60 * 1000 // صالح لمدة 30 يوماً
+        })
+    ).toString('base64url');
+
+    const sig = crypto
+        .createHmac('sha256', getDoctorTokenSecret())
+        .update(payload)
+        .digest('base64url');
+
+    return `${payload}.${sig}`;
+};
+
+function requireDoctor(req, res, next) {
+    try {
+        const authHeader = req.headers.authorization || '';
+        const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+        if (!token || !token.includes('.')) {
+            return res.status(401).json({ success: false, message: 'يرجى تسجيل الدخول كطبيب أولاً' });
+        }
+
+        const [payload, sig] = token.split('.');
+        const expectedSig = crypto
+            .createHmac('sha256', getDoctorTokenSecret())
+            .update(payload)
+            .digest('base64url');
+
+        const suppliedBuf = Buffer.from(sig || '');
+        const expectedBuf = Buffer.from(expectedSig);
+
+        if (suppliedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(suppliedBuf, expectedBuf)) {
+            return res.status(401).json({ success: false, message: 'جلسة الطبيب غير صالحة، أعد تسجيل الدخول' });
+        }
+
+        const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+        if (!decoded?.doctorId || !decoded?.exp || decoded.exp < Date.now()) {
+            return res.status(401).json({ success: false, message: 'انتهت جلسة الطبيب، أعد تسجيل الدخول' });
+        }
+
+        req.doctorId = Number(decoded.doctorId);
+        next();
+    } catch (err) {
+        return res.status(401).json({ success: false, message: 'فشل التحقق من جلسة الطبيب' });
+    }
+}
+
 app.post('/api/doctor/login', async (req, res) => {
     try {
         const cleanId = normalizeLoginDigits(req.body?.id);
@@ -968,10 +1024,12 @@ app.post('/api/doctor/login', async (req, res) => {
         }
 
         const { password: _, ...safeDoctor } = doc;
+        const token = signDoctorToken(doc.id);
 
         return res.json({
             success: true,
-            doctor: safeDoctor
+            doctor: safeDoctor,
+            token
         });
     } catch (err) {
         console.error('❌ خطأ في تسجيل دخول الطبيب:', err);
@@ -3000,6 +3058,79 @@ app.get('/api/doctor-reviews/:id', async (req, res) => {
   } catch (err) {
     console.warn("تعذر جلب المراجعات:", err.message);
     res.json([]);
+  }
+});
+
+// ❤️ تبديل إعجاب الطبيب بتعليق مريض (متاح للطبيب صاحب الصفحة فقط)
+app.post('/api/doctor-reviews/:reviewId/like', requireDoctor, async (req, res) => {
+  const reviewId = parseInt(req.params.reviewId, 10);
+  if (!Number.isInteger(reviewId)) {
+    return res.status(400).json({ success: false, message: 'معرف التعليق غير صالح' });
+  }
+
+  try {
+    const result = await pool.query(
+      `UPDATE doctor_reviews
+       SET doctor_liked = NOT COALESCE(doctor_liked, FALSE)
+       WHERE id = $1 AND doctor_id = $2
+       RETURNING *`,
+      [reviewId, req.doctorId]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'لم يتم العثور على التعليق أو لا تملك صلاحية تعديله'
+      });
+    }
+
+    res.json({ success: true, review: result.rows[0] });
+  } catch (err) {
+    console.error('❌ خطأ في إعجاب الطبيب بالتعليق:', err);
+    res.status(500).json({ success: false, message: 'حدث خطأ في السيرفر' });
+  }
+});
+
+// 💬 إضافة أو تعديل أو حذف رد الطبيب على تعليق مريض
+app.post('/api/doctor-reviews/:reviewId/reply', requireDoctor, async (req, res) => {
+  const reviewId = parseInt(req.params.reviewId, 10);
+  if (!Number.isInteger(reviewId)) {
+    return res.status(400).json({ success: false, message: 'معرف التعليق غير صالح' });
+  }
+
+  const cleanReply = typeof req.body?.reply === 'string' ? req.body.reply.trim() : '';
+  if (cleanReply.length > 1500) {
+    return res.status(400).json({ success: false, message: 'الرد طويل جداً (الحد الأقصى 1500 حرف)' });
+  }
+
+  try {
+    const result = cleanReply
+      ? await pool.query(
+          `UPDATE doctor_reviews
+           SET doctor_reply = $1, doctor_reply_at = NOW()
+           WHERE id = $2 AND doctor_id = $3
+           RETURNING *`,
+          [cleanReply, reviewId, req.doctorId]
+        )
+      : await pool.query(
+          `UPDATE doctor_reviews
+           SET doctor_reply = NULL, doctor_reply_at = NULL
+           WHERE id = $1 AND doctor_id = $2
+           RETURNING *`,
+          [reviewId, req.doctorId]
+        );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: 'لم يتم العثور على التعليق أو لا تملك صلاحية الرد عليه'
+      });
+    }
+
+    res.json({ success: true, review: result.rows[0] });
+  } catch (err) {
+    console.error('❌ خطأ في حفظ رد الطبيب:', err);
+    res.status(500).json({ success: false, message: 'حدث خطأ في السيرفر' });
   }
 });
 
