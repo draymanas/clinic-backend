@@ -1843,6 +1843,23 @@ updatedHtml = updatedHtml.replace(
     <script type="application/ld+json">${safePhysicianJson}</script>
   `;
 
+// حقن ملخص الطبيب داخل root لقرأته فوراً من محركات البحث مثل Bing ثم يستبدله React تلقائياً
+  const doctorSsrSnapshot = `
+<div id="root">
+  <main dir="rtl" lang="ar" style="max-width:960px;margin:0 auto;padding:24px;font-family:Arial,sans-serif;">
+    <h1>دكتور ${escapeHtml(doctorName)}</h1>
+    <p>${escapeHtml(titlePrefix)}${escapeHtml(specialty)} في ${escapeHtml(locationText)}</p>
+    <p>${safeDescription}</p>
+    ${doctor.address ? `<p>العنوان: ${escapeHtml(doctor.address)}</p>` : ''}
+    ${doctor.fee ? `<p>سعر الكشف: ${escapeHtml(doctor.fee)} ج.م</p>` : ''}
+  </main>
+</div>`;
+
+  updatedHtml = updatedHtml.replace(
+    /<div\s+id=["']root["']\s*>\s*<\/div>/i,
+    doctorSsrSnapshot
+  );
+
   // إدراج البيانات داخل head قبل إغلاقه
   return updatedHtml.replace(
     /<\/head>/i,
@@ -2324,30 +2341,59 @@ app.get(/^\/doctors\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/, async (req, res) 
 
 
 // =========================================================================
-// 🌟 2. مسار روابط الأطباء الأساسية لدعم زواحف فيسبوك وواتساب
+// 🌟 2. مسار روابط الأطباء الكاملة لدعم Bing وGoogle وفيسبوك وواتساب
 // =========================================================================
-app.get(['/dr/:slugOrId', '/doctor/:slugOrId'], async (req, res, next) => {
-  const rawParam = req.params.slugOrId || '';
-  const id = String(rawParam).split('-')[0] || rawParam;
+app.get(['/dr/:slugOrId', '/doctor/:slugOrId'], async (req, res) => {
+  let rawParam = '';
+  try {
+    rawParam = decodeURIComponent(req.params.slugOrId || '');
+  } catch {
+    rawParam = String(req.params.slugOrId || '');
+  }
+
+  // تحديد كود الطبيب (يشمل الرابط العربي الخاص بدكتور أيمن عجيب)
+  const isAymanArabicSlug = rawParam.includes('ايمن-عجيب');
+  const firstSegment = String(rawParam).split('-')[0];
+  const parsedId = isAymanArabicSlug ? 40 : parseInt(firstSegment, 10);
 
   try {
-    const { data: doctor } = await supabase.from('doctors').select('*').eq('id', parseInt(id) || id).single();
-    const docData = doctor || { id, name: 'طبيب معتمد' };
+    const rawHtml = await getFrontendShellHtml();
 
-    let htmlPath = path.join(__dirname, 'dist', 'index.html');
-    if (!fs.existsSync(htmlPath)) {
-      htmlPath = path.join(__dirname, 'index.html');
+    if (!Number.isInteger(parsedId) || parsedId <= 0) {
+      res.set('Content-Type', 'text/html; charset=utf-8');
+      return res.status(200).send(rawHtml);
     }
 
-    if (fs.existsSync(htmlPath)) {
-      const rawHtml = fs.readFileSync(htmlPath, 'utf-8');
-      const customHtml = injectDoctorMetaTags(rawHtml, docData, id);
-      return res.status(200).send(customHtml);
+    let docData = null;
+    try {
+      const dbRes = await pool.query('SELECT * FROM doctors WHERE id = $1 LIMIT 1', [parsedId]);
+      if (dbRes.rows && dbRes.rows.length > 0) docData = dbRes.rows[0];
+    } catch (e) {
+      console.warn('DB query warning in /dr/:', e.message);
     }
+
+    if (!docData) {
+      const { data } = await supabase.from('doctors').select('*').eq('id', parsedId).maybeSingle();
+      if (data) docData = data;
+    }
+
+    if (!docData) {
+      const noIndexHtml = rawHtml.replace(
+        /<\/head>/i,
+        `<meta name="robots" content="noindex, nofollow" />\n</head>`
+      );
+      res.set('Content-Type', 'text/html; charset=utf-8');
+      return res.status(200).send(noIndexHtml);
+    }
+
+    const customHtml = injectDoctorMetaTags(rawHtml, docData, parsedId);
+    res.set('Content-Type', 'text/html; charset=utf-8');
+    res.set('Cache-Control', 'public, max-age=300');
+    return res.status(200).send(customHtml);
   } catch (err) {
     console.error('Error in /dr/ meta:', err);
+    return res.redirect(302, 'https://www.doctoreg.online/');
   }
-  next();
 });
 
 // =========================================================================
