@@ -440,8 +440,9 @@ const getActiveDoctorsForSitemap = async () => {
                         image_url,
                         sort_order,
                         featured,
-                        rating,
-                        rating_count
+                       rating,
+                        rating_count,
+                        is_suspended
                     `)
                     .eq('is_active', true)
                     .order('id', { ascending: true })
