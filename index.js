@@ -1603,6 +1603,18 @@ app.put('/toggle-doctor/:id', requireAdmin, async (req, res) => {
     }
 });
 
+app.put('/toggle-doctor-suspend/:id', requireAdmin, async (req, res) => {
+    try {
+        const isSuspended = Boolean(req.body?.suspended);
+        await pool.query('UPDATE doctors SET is_suspended = $1 WHERE id = $2', [isSuspended, req.params.id]);
+        cachedSitemapDoctors = null;
+        cachedSitemapDoctorsAt = 0;
+        res.json({ message: isSuspended ? "تم تعليق الحجز للطبيب بنجاح" : "تم إلغاء تعليق الطبيب بنجاح", is_suspended: isSuspended });
+    } catch (err) {
+        res.status(500).json({ error: "فشل تحديث حالة التعليق" });
+    }
+});
+
 // ميزة تحديث ترتيب الطبيب من صفحة الإدارة
 app.put('/update-doctor-order/:id', requireAdmin, async (req, res) => {
   const { id } = req.params;
@@ -2298,7 +2310,10 @@ app.get(/^\/doctors\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/, async (req, res) 
                 <p style="margin:4px 0;color:#475569;">${escapeHtml(doc.title || 'طبيب')} ${escapeHtml(specialty)}</p>
                 ${docLoc ? `<p style="margin:4px 0;color:#334155;">📍 ${escapeHtml(docLoc)}${doc.address ? ` - ${escapeHtml(doc.address)}` : ''}</p>` : ''}
                 ${doc.fee ? `<p style="margin:4px 0;color:#16a34a;font-weight:bold;">💰 سعر الكشف: ${escapeHtml(doc.fee)} ج.م</p>` : ''}
-                <a href="${docHref}" style="display:inline-block;margin-top:8px;color:#2563eb;font-weight:bold;">عرض المواعيد والحجز الآن</a>
+               ${doc.is_suspended
+                    ? `<span style="display:inline-block;margin-top:8px;color:#b45309;font-weight:bold;">لا يمكن الحجز لهذا الدكتور من خلال الموقع الان</span>`
+                    : `<a href="${docHref}" style="display:inline-block;margin-top:8px;color:#2563eb;font-weight:bold;">عرض المواعيد والحجز الآن</a>`
+                }
             </article>`;
         }).join('\n');
 
@@ -2726,7 +2741,19 @@ app.post('/book-appointment', async (req, res) => {
         price,
         fcm_token
     } = req.body;
-    try {
+   try {
+        if (doctor_id) {
+            const docCheck = await pool.query(
+                'SELECT is_suspended FROM doctors WHERE id = $1 LIMIT 1',
+                [doctor_id]
+            );
+            if (docCheck.rows[0]?.is_suspended === true) {
+                return res.status(403).json({
+                    error: 'لا يمكن الحجز لهذا الدكتور من خلال الموقع الان'
+                });
+            }
+        }
+
         const finalAppointmentTime =
             appointment_time ||
             req.body?.booking_time ||
