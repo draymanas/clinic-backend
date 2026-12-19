@@ -3931,7 +3931,178 @@ const result = await pool.query(
     }
 });
 
+// ==========================================================
+// 💬 تعليقات المقالات الطبية (جلب + نشر فوري + رد وحذف للأدمن)
+// ==========================================================
 
+app.get('/api/medical-articles/:slug/comments', async (req, res) => {
+  try {
+    const { slug } = req.params;
+    const articleRes = await pool.query(
+      `SELECT id FROM medical_articles WHERE slug = $1 AND status = 'published' LIMIT 1`,
+      [slug]
+    );
+
+    if (articleRes.rows.length === 0) {
+      return res.json({ success: true, comments: [] });
+    }
+
+    const commentsRes = await pool.query(
+      `SELECT id, article_id, author_name, comment, admin_reply, admin_reply_at, created_at
+       FROM article_comments
+       WHERE article_id = $1
+       ORDER BY created_at DESC, id DESC`,
+      [articleRes.rows[0].id]
+    );
+
+    return res.json({ success: true, comments: commentsRes.rows });
+  } catch (error) {
+    console.error('❌ خطأ جلب تعليقات المقال:', error.message);
+    return res.status(500).json({ success: false, error: 'فشل تحميل التعليقات' });
+  }
+});
+
+app.post('/api/medical-articles/:slug/comments', async (req, res) => {
+  try {
+    const { slug } = req.params;
+    const cleanName = String(req.body?.author_name || '').trim();
+    const cleanComment = String(req.body?.comment || '').trim();
+
+    if (cleanName.length < 2) {
+      return res.status(400).json({ success: false, error: 'يرجى كتابة الاسم (حرفين على الأقل)' });
+    }
+    if (cleanComment.length < 3) {
+      return res.status(400).json({ success: false, error: 'يرجى كتابة تعليق لا يقل عن 3 أحرف' });
+    }
+    if (cleanName.length > 80 || cleanComment.length > 1500) {
+      return res.status(400).json({ success: false, error: 'النص أطول من الحد المسموح' });
+    }
+
+    const articleRes = await pool.query(
+      `SELECT id, title FROM medical_articles WHERE slug = $1 AND status = 'published' LIMIT 1`,
+      [slug]
+    );
+
+    if (articleRes.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'المقال غير موجود' });
+    }
+
+    const inserted = await pool.query(
+      `INSERT INTO article_comments (article_id, author_name, comment)
+       VALUES ($1, $2, $3)
+       RETURNING id, article_id, author_name, comment, admin_reply, admin_reply_at, created_at`,
+      [articleRes.rows[0].id, cleanName, cleanComment]
+    );
+
+    res.status(201).json({
+      success: true,
+      message: 'تم نشر تعليقك بنجاح',
+      comment: inserted.rows[0]
+    });
+
+    // إشعار تليجرام اختياري للإدارة عند وصول تعليق جديد
+    try {
+      const botToken = process.env.TELEGRAM_BOT_TOKEN;
+      const chatId = process.env.TELEGRAM_CHAT_ID;
+      if (botToken && chatId) {
+        await axios.post(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+          chat_id: chatId,
+          text:
+            `💬 تعليق جديد على مقال:\n` +
+            `📰 ${articleRes.rows[0].title}\n` +
+            `👤 الاسم: ${cleanName}\n` +
+            `📝 التعليق: ${cleanComment}`
+        });
+      }
+    } catch (tgErr) {
+      console.warn('⚠️ تعذر إرسال تنبيه تليجرام لتعليق المقال:', tgErr.message);
+    }
+  } catch (error) {
+    console.error('❌ خطأ إضافة تعليق:', error.message);
+    return res.status(500).json({ success: false, error: 'تعذر نشر التعليق' });
+  }
+});
+
+app.get('/api/admin/article-comments', requireAdmin, async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT
+        c.id,
+        c.article_id,
+        c.author_name,
+        c.comment,
+        c.admin_reply,
+        c.admin_reply_at,
+        c.created_at,
+        a.title AS article_title,
+        a.slug AS article_slug
+      FROM article_comments c
+      INNER JOIN medical_articles a ON a.id = c.article_id
+      ORDER BY (c.admin_reply IS NULL OR BTRIM(c.admin_reply) = '') DESC, c.created_at DESC, c.id DESC
+    `);
+
+    return res.json({ success: true, comments: result.rows });
+  } catch (error) {
+    console.error('❌ خطأ جلب تعليقات الإدارة:', error.message);
+    return res.status(500).json({ success: false, error: 'فشل تحميل تعليقات المقالات' });
+  }
+});
+
+app.put('/api/admin/article-comments/:commentId/reply', requireAdmin, async (req, res) => {
+  try {
+    const commentId = Number(req.params.commentId);
+    if (!Number.isInteger(commentId) || commentId <= 0) {
+      return res.status(400).json({ success: false, error: 'معرّف التعليق غير صحيح' });
+    }
+
+    const cleanReply = String(req.body?.reply || '').trim();
+    if (cleanReply.length > 1500) {
+      return res.status(400).json({ success: false, error: 'الرد طويل جداً' });
+    }
+
+    const result = await pool.query(
+      `UPDATE article_comments
+       SET
+         admin_reply = NULLIF($1, ''),
+         admin_reply_at = CASE WHEN NULLIF($1, '') IS NULL THEN NULL ELSE NOW() END
+       WHERE id = $2
+       RETURNING id, article_id, author_name, comment, admin_reply, admin_reply_at, created_at`,
+      [cleanReply, commentId]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'التعليق غير موجود' });
+    }
+
+    return res.json({ success: true, comment: result.rows[0] });
+  } catch (error) {
+    console.error('❌ خطأ الرد على تعليق المقال:', error.message);
+    return res.status(500).json({ success: false, error: 'فشل حفظ الرد' });
+  }
+});
+
+app.delete('/api/admin/article-comments/:commentId', requireAdmin, async (req, res) => {
+  try {
+    const commentId = Number(req.params.commentId);
+    if (!Number.isInteger(commentId) || commentId <= 0) {
+      return res.status(400).json({ success: false, error: 'معرّف التعليق غير صحيح' });
+    }
+
+    const result = await pool.query(
+      `DELETE FROM article_comments WHERE id = $1 RETURNING id`,
+      [commentId]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'التعليق غير موجود' });
+    }
+
+    return res.json({ success: true, deletedId: commentId });
+  } catch (error) {
+    console.error('❌ خطأ حذف تعليق المقال:', error.message);
+    return res.status(500).json({ success: false, error: 'فشل حذف التعليق' });
+  }
+});
  // ==========================================================
  // 🖼️ كل يوم معلومة - رفع صورة المقال إلى Cloudinary
  // ==========================================================
