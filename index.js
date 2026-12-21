@@ -3246,6 +3246,7 @@ const sendBookingAlert = async (bookingData) => {
                     name,
                     specialty,
                     mobile,
+                    personal_mobile,
                     area,
                     city,
                     address
@@ -3345,9 +3346,76 @@ ${bookingTime ? `⏰ موعد الحجز: ${bookingTime}` : ''}
 `.trim();
 
 
+       // ==========================================
+        // 5. تجهيز أزرار الإرسال الفوري على واتساب وإرسال التنبيه
         // ==========================================
-        // 5. إرسال التنبيه
-        // ==========================================
+
+        const formatWhatsAppPhone = (raw) => {
+            if (!raw) return '';
+            const englishDigits = String(raw)
+                .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+                .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06F0));
+
+            const candidates = englishDigits.split(/[\/\\\n،,|]+|(?:\s+-\s+)/);
+            for (const part of candidates) {
+                let digits = part.replace(/\D/g, '');
+                if (!digits) continue;
+                if (digits.startsWith('00')) digits = digits.slice(2);
+                if (digits.startsWith('0')) digits = `20${digits.slice(1)}`;
+                else if (!digits.startsWith('20') && digits.length === 10 && digits.startsWith('1')) {
+                    digits = `20${digits}`;
+                }
+                if (digits.length >= 10 && digits.length <= 15) {
+                    return digits;
+                }
+            }
+            return '';
+        };
+
+        const buildWhatsAppUrl = (phone) => {
+            const fullUrl = `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
+            // حماية ضد تجاوز حد طول الرابط المسموح في أزرار تليجرام
+            if (fullUrl.length <= 2000) return fullUrl;
+
+            const shortMessage =
+                `🌟 *DOCTOR EG | إشعار حجز جديد*\n` +
+                `د. ${doctorName}\n` +
+                `👤 المريض: ${patientName}\n` +
+                `📞 موبايل المريض: ${patientMobile}\n` +
+                `📅 التاريخ: ${bookingDate}` +
+                `${bookingTime ? `\n⏰ الموعد: ${bookingTime}` : ''}\n` +
+                `https://www.doctoreg.online/`;
+
+            return `https://wa.me/${phone}?text=${encodeURIComponent(shortMessage)}`;
+        };
+
+        const clinicWaPhone = formatWhatsAppPhone(doctorInfo?.mobile);
+        const personalWaPhone = formatWhatsAppPhone(doctorInfo?.personal_mobile);
+
+        const whatsappButtons = [];
+        if (clinicWaPhone) {
+            whatsappButtons.push({
+                text: '📲 إرسال لواتساب العيادة',
+                url: buildWhatsAppUrl(clinicWaPhone)
+            });
+        }
+        if (personalWaPhone && personalWaPhone !== clinicWaPhone) {
+            whatsappButtons.push({
+                text: '📱 واتساب الطبيب الشخصي',
+                url: buildWhatsAppUrl(personalWaPhone)
+            });
+        }
+
+        const telegramPayload = {
+            chat_id: chatId,
+            text: message,
+            parse_mode: 'Markdown',
+            ...(whatsappButtons.length > 0 && {
+                reply_markup: {
+                    inline_keyboard: [whatsappButtons]
+                }
+            })
+        };
 
         const response = await fetch(
             `https://api.telegram.org/bot${token}/sendMessage`,
@@ -3356,11 +3424,7 @@ ${bookingTime ? `⏰ موعد الحجز: ${bookingTime}` : ''}
                 headers: {
                     'Content-Type': 'application/json'
                 },
-               body: JSON.stringify({
-    chat_id: chatId,
-    text: message,
-    parse_mode: 'Markdown'
-})
+                body: JSON.stringify(telegramPayload)
             }
         );
 
