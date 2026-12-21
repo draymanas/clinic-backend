@@ -1718,7 +1718,7 @@ function getDoctorSeoPath(doctor, fallbackId) {
 }
 
 // 🌟 حقن بيانات SEO و Open Graph و Twitter لكل طبيب في HTML الأولي
-function injectDoctorMetaTags(html, doctor, reqId) {
+function injectDoctorMetaTags(html, doctor, reqId, customSeoPath = null) {
   const doctorName = doctor.name || 'طبيب معتمد';
   const specialty = doctor.specialty || 'استشاري متخصص';
   const titlePrefix = doctor.title ? `${doctor.title} ` : 'طبيب استشاري ';
@@ -1738,7 +1738,7 @@ function injectDoctorMetaTags(html, doctor, reqId) {
     doctorPhoto = fallbackImage;
   }
 
-  const seoPath = getDoctorSeoPath(doctor, reqId);
+  const seoPath = customSeoPath || getDoctorSeoPath(doctor, reqId);
   const canonicalUrl = new URL(
     seoPath,
     'https://www.doctoreg.online'
@@ -2362,22 +2362,36 @@ app.get(/^\/doctors\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?\/?$/, async (req, res) 
 app.get(['/dr/:slugOrId', '/doctor/:slugOrId'], async (req, res) => {
   let rawParam = '';
   try {
-    rawParam = decodeURIComponent(req.params.slugOrId || '');
+    rawParam = decodeURIComponent(req.params.slugOrId || '').trim();
   } catch {
-    rawParam = String(req.params.slugOrId || '');
+    rawParam = String(req.params.slugOrId || '').trim();
   }
 
-  // تحديد كود الطبيب (يشمل الرابط العربي الخاص بدكتور أيمن عجيب)
-  const isAymanArabicSlug = rawParam.includes('ايمن-عجيب');
-  const firstSegment = String(rawParam).split('-')[0];
-  const parsedId = isAymanArabicSlug ? 40 : parseInt(firstSegment, 10);
+  const aymanProfileSlug = 'دكتور-ايمن-عجيب-استشاري-مخ-وأعصاب-وعمود-فقري';
+  const aymanProfilePath = `/dr/${encodeURIComponent(aymanProfileSlug)}`;
+
+  // 1. استخراج رقم الطبيب أولاً من بداية الرابط حتى لا يختلط بالاسم
+  const leadingIdMatch = rawParam.match(/^(\d+)(?:-|$)/);
+  const numericId = leadingIdMatch ? parseInt(leadingIdMatch[1], 10) : null;
+  const isAymanCustomRoute = !numericId && rawParam.includes('ايمن-عجيب');
 
   try {
     const rawHtml = await getFrontendShellHtml();
 
+    // إذا كان رابطاً عربياً بدون رقم يخص د. أيمن لكنه غير مطابق للرابط المعتمد -> 301 للرابط المعتمد
+    if (isAymanCustomRoute && (req.path.startsWith('/doctor/') || rawParam !== aymanProfileSlug)) {
+      return res.redirect(301, aymanProfilePath);
+    }
+
+    const parsedId = isAymanCustomRoute ? 40 : numericId;
+
     if (!Number.isInteger(parsedId) || parsedId <= 0) {
+      const noIndexHtml = rawHtml.replace(
+        /<\/head>/i,
+        `<meta name="robots" content="noindex, nofollow" />\n</head>`
+      );
       res.set('Content-Type', 'text/html; charset=utf-8');
-      return res.status(200).send(rawHtml);
+      return res.status(200).send(noIndexHtml);
     }
 
     let docData = null;
@@ -2393,7 +2407,7 @@ app.get(['/dr/:slugOrId', '/doctor/:slugOrId'], async (req, res) => {
       if (data) docData = data;
     }
 
-    if (!docData) {
+    if (!docData || docData.is_active === false) {
       const noIndexHtml = rawHtml.replace(
         /<\/head>/i,
         `<meta name="robots" content="noindex, nofollow" />\n</head>`
@@ -2402,7 +2416,32 @@ app.get(['/dr/:slugOrId', '/doctor/:slugOrId'], async (req, res) => {
       return res.status(200).send(noIndexHtml);
     }
 
-    const customHtml = injectDoctorMetaTags(rawHtml, docData, parsedId);
+    // 2. إذا كان الرابط برقم طبيب (مثل 1433 أو 138 أو 427) والـ slug غير مطابق للرسمي -> 301 Redirect للرابط الرسمي
+    if (!isAymanCustomRoute) {
+      const expectedSeoPath = getDoctorSeoPath(docData, parsedId);
+      const titlePart = docData?.title ? `${docData.title} ` : '';
+      const rawText = `دكتور ${docData?.name || ''} ${titlePart}${docData?.specialty || ''}`.trim();
+      const expectedCleanSlug = rawText
+        .replace(/[\/\#\?\&\\\:\*\"\'\<\>\|\(\)\,\.]/g, '')
+        .trim()
+        .replace(/\s+/g, '-')
+        .replace(/-+/g, '-');
+      const expectedDecodedParam = expectedCleanSlug
+        ? `${docData.id || parsedId}-${expectedCleanSlug}`
+        : `${docData.id || parsedId}`;
+      const hasTrailingSlash = req.path.length > 1 && req.path.endsWith('/');
+
+      if (req.path.startsWith('/doctor/') || hasTrailingSlash || rawParam !== expectedDecodedParam) {
+        return res.redirect(301, expectedSeoPath);
+      }
+    }
+
+    const customHtml = injectDoctorMetaTags(
+      rawHtml,
+      docData,
+      parsedId,
+      isAymanCustomRoute ? aymanProfilePath : null
+    );
     res.set('Content-Type', 'text/html; charset=utf-8');
     res.set('Cache-Control', 'public, max-age=300');
     return res.status(200).send(customHtml);
