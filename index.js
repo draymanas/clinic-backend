@@ -3057,7 +3057,7 @@ if (adminToken) {
 }
 
         // 4. استدعاء الدالة القديمة (إذا كنت لا تزال تحتاجها)
-       await sendBookingAlert({
+       sendBookingAlert({
     patient_name: patient_name,
     mobile: mobile,
     doctor_name: doctor_name,
@@ -3456,24 +3456,71 @@ ${bookingTime ? `⏰ موعد الحجز: ${bookingTime}` : ''}
             })
         };
 
-        const response = await fetch(
-            `https://api.telegram.org/bot${token}/sendMessage`,
-            {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify(telegramPayload)
+       const sendTelegramRequest = async (payloadBody) => {
+            let lastError = null;
+
+            for (let attempt = 1; attempt <= 3; attempt++) {
+                const controller = new AbortController();
+                const timeoutId = setTimeout(() => controller.abort(), 10000);
+
+                try {
+                    const response = await fetch(
+                        `https://api.telegram.org/bot${token}/sendMessage`,
+                        {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json'
+                            },
+                            body: JSON.stringify(payloadBody),
+                            signal: controller.signal
+                        }
+                    );
+
+                    clearTimeout(timeoutId);
+                    const result = await response.json();
+
+                    if (!response.ok || !result.ok) {
+                        const apiErr = new Error(
+                            result.description || 'فشل إرسال رسالة Telegram'
+                        );
+                        apiErr.isTelegramApiError = true;
+                        throw apiErr;
+                    }
+
+                    return result;
+                } catch (attemptErr) {
+                    clearTimeout(timeoutId);
+                    lastError = attemptErr;
+
+                    if (attemptErr.isTelegramApiError) {
+                        throw attemptErr;
+                    }
+
+                    console.warn(
+                        `⚠️ محاولة إرسال Telegram رقم ${attempt} فشلت (${attemptErr.cause?.code || attemptErr.message})`
+                    );
+
+                    if (attempt < 3) {
+                        await new Promise((resolve) => setTimeout(resolve, attempt * 1500));
+                    }
+                }
             }
-        );
 
-        const result = await response.json();
+            throw lastError;
+        };
 
-        if (!response.ok || !result.ok) {
-            throw new Error(
-                result.description ||
-                'فشل إرسال رسالة Telegram'
-            );
+        try {
+            await sendTelegramRequest(telegramPayload);
+        } catch (primaryErr) {
+            if (primaryErr.isTelegramApiError) {
+                console.warn('⚠️ إعادة إرسال تنبيه Telegram بدون زراير/تنسيق:', primaryErr.message);
+                await sendTelegramRequest({
+                    chat_id: chatId,
+                    text: message
+                });
+            } else {
+                throw primaryErr;
+            }
         }
 
         console.log(
@@ -3483,8 +3530,8 @@ ${bookingTime ? `⏰ موعد الحجز: ${bookingTime}` : ''}
     } catch (err) {
 
         console.error(
-            '❌ فشل إرسال تنبيه Telegram:',
-            err.message
+            '❌ فشل إرسال تنبيه Telegram بعد 3 محاولات:',
+            err.cause?.code || err.message
         );
 
     }
