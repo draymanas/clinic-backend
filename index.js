@@ -2717,8 +2717,9 @@ app.get('/a/:slug', async (req, res) => {
       return res.status(200).send(html);
     }
 
-    // الزائر العادي ينتقل إلى المقال الأصلي
-    return res.redirect(302, articleUrl);
+   // الزائر العادي ومحركات البحث ينتقلون بشكل دائم للمقال الأصلي
+    res.set('X-Robots-Tag', 'noindex, follow');
+    return res.redirect(301, articleUrl);
 
   } catch (error) {
     console.error('خطأ مشاركة المقال:', error.message);
@@ -2727,6 +2728,143 @@ app.get('/a/:slug', async (req, res) => {
   }
 });
 
+// ==========================================================
+// 📰 SEO & SSR لصفحات المقالات الطبية (/medical-articles/:slug)
+// يمسح وسوم الرئيسية ويحقن Canonical ومحتوى المقال مباشرة لمحركات البحث
+// ==========================================================
+app.get('/medical-articles/:slug', async (req, res) => {
+  const slug = String(req.params.slug || '').trim();
+
+  try {
+    const rawHtml = await getFrontendShellHtml();
+
+    const result = await pool.query(
+      `SELECT id, title, slug, summary, content, specialty,
+              image_url, author_name, reviewer_name, sources,
+              seo_title, seo_description, published_at, updated_at
+       FROM medical_articles
+       WHERE slug = $1 AND status = 'published'
+       LIMIT 1`,
+      [slug]
+    );
+
+    if (result.rows.length === 0) {
+      const noIndexHtml = rawHtml.replace(
+        /<\/head>/i,
+        `<meta name="robots" content="noindex, nofollow" />\n</head>`
+      );
+      res.set('Content-Type', 'text/html; charset=utf-8');
+      return res.status(404).send(noIndexHtml);
+    }
+
+    const article = result.rows[0];
+    const pageTitle = `${article.seo_title || article.title} | دكتور EG`;
+    const pageDesc = (article.seo_description || article.summary || 'اقرأ المقال الطبي على دكتور EG')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 300);
+    const articleUrl = `https://www.doctoreg.online/medical-articles/${encodeURIComponent(article.slug)}`;
+    const imageUrl = article.image_url || 'https://www.doctoreg.online/logo512.png';
+
+    const escapeHtml = (value) =>
+      String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+
+    const safeJsonLd = (obj) => JSON.stringify(obj).replace(/</g, '\\u003c');
+
+    const articleSchema = {
+      "@context": "https://schema.org",
+      "@type": "Article",
+      "mainEntityOfPage": {
+        "@type": "WebPage",
+        "@id": articleUrl
+      },
+      "headline": article.title,
+      "description": pageDesc,
+      "image": [imageUrl],
+      ...(article.published_at ? { "datePublished": new Date(article.published_at).toISOString() } : {}),
+      ...(article.updated_at || article.published_at
+        ? { "dateModified": new Date(article.updated_at || article.published_at).toISOString() }
+        : {}),
+      "author": {
+        "@type": "Person",
+        "name": article.author_name || "فريق دكتور EG الطبي"
+      },
+      "publisher": {
+        "@type": "Organization",
+        "name": "دكتور EG",
+        "url": "https://www.doctoreg.online",
+        "logo": {
+          "@type": "ImageObject",
+          "url": "https://www.doctoreg.online/logo512.png"
+        }
+      },
+      "inLanguage": "ar-EG"
+    };
+
+    let html = rawHtml;
+    html = html.replace(/<title\b[^>]*>[\s\S]*?<\/title>/i, `<title>${escapeHtml(pageTitle)}</title>`);
+    html = html.replace(/<meta\b(?=[^>]*\bname=["']description["'])[^>]*>\s*/gi, '');
+    html = html.replace(/<link\b(?=[^>]*\brel=["']canonical["'])[^>]*>\s*/gi, '');
+    html = html.replace(/<meta\b(?=[^>]*\bproperty=["']og:)[^>]*>\s*/gi, '');
+    html = html.replace(/<meta\b(?=[^>]*\b(?:name|property)=["']twitter:)[^>]*>\s*/gi, '');
+
+    const seoTags = `
+    <link rel="canonical" href="${escapeHtml(articleUrl)}" />
+    <meta name="description" content="${escapeHtml(pageDesc)}" />
+    <meta property="og:type" content="article" />
+    <meta property="og:locale" content="ar_EG" />
+    <meta property="og:site_name" content="دكتور EG" />
+    <meta property="og:title" content="${escapeHtml(article.seo_title || article.title)}" />
+    <meta property="og:description" content="${escapeHtml(pageDesc)}" />
+    <meta property="og:url" content="${escapeHtml(articleUrl)}" />
+    <meta property="og:image" content="${escapeHtml(imageUrl)}" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="${escapeHtml(article.seo_title || article.title)}" />
+    <meta name="twitter:description" content="${escapeHtml(pageDesc)}" />
+    <meta name="twitter:url" content="${escapeHtml(articleUrl)}" />
+    <meta name="twitter:image" content="${escapeHtml(imageUrl)}" />
+    <script type="application/ld+json">${safeJsonLd(articleSchema)}</script>
+    `;
+
+    html = html.replace(/<\/head>/i, `${seoTags}\n</head>`);
+
+    const contentHtml = String(article.content || '')
+      .split(/\n{2,}/)
+      .map(p => p.trim())
+      .filter(Boolean)
+      .map(p => `<p>${escapeHtml(p).replace(/\n/g, '<br/>')}</p>`)
+      .join('\n');
+
+    const ssrSnapshot = `
+<div id="root">
+  <main dir="rtl" lang="ar" style="max-width:900px;margin:0 auto;padding:24px;font-family:Arial,sans-serif;line-height:1.8;">
+    <nav style="margin-bottom:12px;"><a href="/">الرئيسية</a> / <a href="/medical-articles">كل يوم معلومة</a></nav>
+    <article>
+      ${article.specialty ? `<p>${escapeHtml(article.specialty)}</p>` : ''}
+      <h1>${escapeHtml(article.title)}</h1>
+      ${article.summary ? `<p>${escapeHtml(article.summary)}</p>` : ''}
+      ${contentHtml}
+      ${article.author_name ? `<p><strong>كاتب المقال:</strong> ${escapeHtml(article.author_name)}</p>` : ''}
+      ${article.sources ? `<p><strong>المصادر:</strong> ${escapeHtml(article.sources)}</p>` : ''}
+    </article>
+  </main>
+</div>`;
+
+    html = html.replace(/<div\s+id=["']root["']\s*>\s*<\/div>/i, ssrSnapshot);
+
+    res.set('Content-Type', 'text/html; charset=utf-8');
+    res.set('Cache-Control', 'public, max-age=300');
+    return res.status(200).send(html);
+  } catch (err) {
+    console.error('❌ خطأ SSR المقال:', err.message);
+    return res.status(500).send('Error loading article');
+  }
+});
 // API لتحديث أو حفظ توكن الإشعارات للمريض عند تسجيل الدخول
 app.post('/api/update-patient-token', async (req, res) => {
   const { mobile, fcm_token } = req.body;
