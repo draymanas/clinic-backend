@@ -2934,8 +2934,8 @@ app.post('/book-appointment', async (req, res) => {
     if (nameParts.length < 2) {
         return res.status(400).json({ error: 'اكتب الاسم ثنائياً على الأقل (الاسم الأول + اسم الأب)' });
     }
-    if (nameParts.some((part) => extractLetters(part).length < 3)) {
-        return res.status(400).json({ error: 'اسم غير صالح: كل اسم يجب أن يتكون من أكثر من حرفين (3 حروف على الأقل)' });
+    if (nameParts.some((part) => extractLetters(part).length < 2)) {
+        return res.status(400).json({ error: 'اسم غير صالح: كل اسم يجب أن يتكون من حرفين على الأقل' });
     }
 
     const normalizedDigits = String(rawMobile || '')
