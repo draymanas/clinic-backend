@@ -2912,13 +2912,53 @@ app.post('/book-appointment', async (req, res) => {
     const {
         doctor_id,
         doctor_name,
-        patient_name,
-        mobile,
+        patient_name: rawPatientName,
+        mobile: rawMobile,
         appointment_date,
         appointment_time,
         price,
         fcm_token
     } = req.body;
+
+    const cleanName = String(rawPatientName || '').replace(/\s+/g, ' ').trim();
+    const extractLetters = (w) =>
+        w.replace(/[\u064B-\u065F\u0670\u0640]/g, '').replace(/[^a-zA-Z\u0621-\u064A]/g, '');
+
+    if (!cleanName) {
+        return res.status(400).json({ error: 'اسم المريض مطلوب لإتمام الحجز (اكتب الاسم ثنائياً على الأقل)' });
+    }
+    if (/[0-9\u0660-\u0669\u06F0-\u06F9]/.test(cleanName)) {
+        return res.status(400).json({ error: 'اسم غير صالح: يجب أن يحتوي الاسم على حروف فقط بدون أرقام' });
+    }
+    const nameParts = cleanName.split(' ').filter(Boolean);
+    if (nameParts.length < 2) {
+        return res.status(400).json({ error: 'اكتب الاسم ثنائياً على الأقل (الاسم الأول + اسم الأب)' });
+    }
+    if (nameParts.some((part) => extractLetters(part).length < 3)) {
+        return res.status(400).json({ error: 'اسم غير صالح: كل اسم يجب أن يتكون من أكثر من حرفين (3 حروف على الأقل)' });
+    }
+
+    const normalizedDigits = String(rawMobile || '')
+        .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+        .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06F0))
+        .replace(/[\s\-()]/g, '');
+
+    if (!normalizedDigits) {
+        return res.status(400).json({ error: 'رقم الموبايل مطلوب للتواصل وتأكيد الحجز (11 رقم)' });
+    }
+    if (/[^0-9]/.test(normalizedDigits)) {
+        return res.status(400).json({ error: 'رقم موبايل غير صالح: أدخل أرقاماً فقط' });
+    }
+    if (normalizedDigits.length !== 11) {
+        return res.status(400).json({ error: 'رقم الموبايل يجب أن يتكون من 11 رقم بالضبط' });
+    }
+    if (!/^01[0125]\d{8}$/.test(normalizedDigits)) {
+        return res.status(400).json({ error: 'رقم الموبايل غير صحيح — يجب أن يبدأ بـ 010 أو 011 أو 012 أو 015' });
+    }
+
+    const patient_name = cleanName;
+    const mobile = normalizedDigits;
+
    try {
         if (doctor_id) {
             const docCheck = await pool.query(
