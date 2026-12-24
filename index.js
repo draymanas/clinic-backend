@@ -913,10 +913,24 @@ ${urls.join('\n')}
 const normalizeLoginDigits = (val) => {
     if (val === undefined || val === null) return '';
     return String(val)
+        .replace(/[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF\u00A0]/g, '')
         .trim()
         .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
         .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06F0));
 };
+
+const normalizeLoginCode = (val) => normalizeLoginDigits(val).replace(/\D/g, '');
+
+const normalizeLoginPhone = (val) => {
+    let digits = normalizeLoginDigits(val).replace(/\D/g, '');
+    if (!digits) return '';
+    if (digits.startsWith('0020')) digits = '0' + digits.slice(4);
+    else if (digits.startsWith('20') && digits.length >= 12) digits = '0' + digits.slice(2);
+    else if (digits.length === 10 && digits.startsWith('1')) digits = '0' + digits;
+    return digits;
+};
+
+const normalizeLoginPassword = (val) => normalizeLoginDigits(val).trim();
 
 // ==========================================
 // 🔐 توقيع والتحقق من توكن الطبيب (للإعجاب والرد على التعليقات)
@@ -973,12 +987,11 @@ function requireDoctor(req, res, next) {
         return res.status(401).json({ success: false, message: 'فشل التحقق من جلسة الطبيب' });
     }
 }
-
 app.post('/api/doctor/login', async (req, res) => {
     try {
-        const cleanId = normalizeLoginDigits(req.body?.id);
-        const cleanMobile = normalizeLoginDigits(req.body?.mobile).replace(/\s+/g, '');
-        const cleanPassword = String(req.body?.password ?? '').trim();
+        const cleanId = normalizeLoginCode(req.body?.id);
+        const cleanMobile = normalizeLoginPhone(req.body?.mobile);
+        const cleanPassword = normalizeLoginPassword(req.body?.password);
 
         const doctorId = parseInt(cleanId, 10);
 
@@ -1002,13 +1015,12 @@ app.post('/api/doctor/login', async (req, res) => {
         }
 
         const doc = result.rows[0];
-        const dbMobile = normalizeLoginDigits(doc.mobile).replace(/\s+/g, '');
-        const dbPersonalMobile = normalizeLoginDigits(doc.personal_mobile).replace(/\s+/g, '');
-        const dbPassword = String(doc.password ?? '').trim();
+        const dbMobile = normalizeLoginPhone(doc.mobile);
+        const dbPersonalMobile = normalizeLoginPhone(doc.personal_mobile);
+        const dbPassword = normalizeLoginPassword(doc.password);
 
         const mobileMatches = cleanMobile === dbMobile || (dbPersonalMobile && cleanMobile === dbPersonalMobile);
         const passwordMatches = cleanPassword === dbPassword;
-
         if (!mobileMatches || !passwordMatches) {
             return res.status(401).json({
                 success: false,
@@ -1193,24 +1205,28 @@ app.post('/register-doctor', upload.single('image'), async (req, res) => {
         $9, $10, $11, $12, $13, $14, $15) 
             RETURNING *`;
 
+       const cleanRegMobile = normalizeLoginPhone(mobile);
+        const cleanRegPersonalMobile = normalizeLoginPhone(personal_mobile);
+        const cleanRegPassword = normalizeLoginPassword(password) || '1234';
+
         // إرسال القيم الـ 14 بدقة
         const values = [
-            name,                  // $1
-            mobile,                // $2
-            specialty,             // $3
-            additional_specialty,  // $4
-            normalizedFee,         // $5
-            availability,          // $6
-            address,               // $7
-            personal_mobile,       // $8
-            title,                 // $9
-            city,                  // $10
-            area,                  // $11
-            bio,                   // $12
-            password || '1234',    // $13
-            image_url,             // $14 (رابط Cloudinary الآمن)
-            false                  // $15 (قيمة is_active الافتراضية في انتظار تفعيل الإدارة)
-        ]; 
+            String(name || '').trim(),                  // $1
+            cleanRegMobile,                             // $2
+            specialty,                                  // $3
+            additional_specialty,                       // $4
+            normalizedFee,                              // $5
+            availability,                               // $6
+            address,                                    // $7
+            cleanRegPersonalMobile,                     // $8
+            title,                                      // $9
+            city,                                       // $10
+            area,                                       // $11
+            bio,                                        // $12
+            cleanRegPassword,                           // $13
+            image_url,                                  // $14 (رابط Cloudinary الآمن)
+            false                                       // $15 (قيمة is_active الافتراضية في انتظار تفعيل الإدارة)
+        ];
 
         const result = await pool.query(query, values);
         
@@ -1522,16 +1538,16 @@ const values = [
     keepOldValue(name),                         // $1
     keepOldValue(specialty),                    // $2
     normalizedFee,                              // $3
-    keepOldValue(mobile),                       // $4
+    keepOldValue(mobile) ? normalizeLoginPhone(mobile) : null,                       // $4
     keepOldValue(availability),                 // $5
     keepOldValue(address),                      // $6
-    keepOldValue(personal_mobile),              // $7
+    keepOldValue(personal_mobile) ? normalizeLoginPhone(personal_mobile) : null,     // $7
     keepOldValue(title),                        // $8
     keepOldValidCity(city),                         // $9
     keepOldValue(area),                         // $10
     newImageUrl,                                // $11
     keepOldValue(bio),                          // $12
-    keepOldValue(password),                     // $13
+    keepOldValue(password) ? normalizeLoginPassword(password) : null,                // $13
 
     additional_specialty !== undefined,         // $14
     additional_specialty === undefined
