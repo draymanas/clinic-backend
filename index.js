@@ -574,11 +574,10 @@ app.get('/sitemap-doctors.xml', async (req, res) => {
 
             urls.push(
                 createSitemapUrl(
-    `${SITEMAP_BASE_URL}/dr/${doctorSlug}`,
-    'weekly',
-    '0.8',
-    '2026-12-11T21:00:00.000Z'
-)
+                    `${SITEMAP_BASE_URL}/dr/${doctorSlug}`,
+                    'weekly',
+                    '0.8'
+                )
             );
 
         });
@@ -1856,14 +1855,40 @@ updatedHtml = updatedHtml.replace(
     <script type="application/ld+json">${safePhysicianJson}</script>
   `;
 
-// حقن ملخص الطبيب داخل root لقرأته فوراً من محركات البحث مثل Bing ثم يستبدله React تلقائياً
+const publicInitialDoctor = {
+    id: doctor.id,
+    name: doctor.name,
+    title: doctor.title,
+    specialty: doctor.specialty,
+    additional_specialty: doctor.additional_specialty,
+    city: doctor.city,
+    area: doctor.area,
+    address: doctor.address,
+    fee: doctor.fee,
+    mobile: doctor.mobile,
+    availability: doctor.availability,
+    bio: doctor.bio,
+    image_url: doctor.image_url,
+    rating: doctor.rating,
+    rating_count: doctor.rating_count,
+    is_suspended: doctor.is_suspended,
+    featured: doctor.featured
+  };
+  const safeInitialDoctorJson = JSON.stringify(publicInitialDoctor).replace(/</g, '\\u003c');
+
+// حقن ملخص الطبيب داخل root لقرأته فوراً من محركات البحث ثم يستبدله React تلقائياً
   const doctorSsrSnapshot = `
 <div id="root">
-  <main dir="rtl" lang="ar" style="max-width:960px;margin:0 auto;padding:24px;font-family:Arial,sans-serif;">
+  <main dir="rtl" lang="ar" style="max-width:960px;margin:0 auto;padding:24px;font-family:Arial,sans-serif;line-height:1.8;">
+    <nav style="margin-bottom:10px;font-size:14px;">
+      <a href="/">الرئيسية</a> / <a href="/doctors/${encodeURIComponent(slugifyArabic(specialty))}">أطباء ${escapeHtml(specialty)}</a>${city ? ` / <a href="/doctors/${encodeURIComponent(slugifyArabic(specialty))}/${encodeURIComponent(slugifyArabic(city))}">${escapeHtml(city)}</a>` : ''}
+    </nav>
     <h1>دكتور ${escapeHtml(doctorName)}</h1>
     <p>${escapeHtml(titlePrefix)}${escapeHtml(specialty)} في ${escapeHtml(locationText)}</p>
     <p>${safeDescription}</p>
+    ${doctor.bio ? `<section><h2>نبذة عن دكتور ${escapeHtml(doctorName)}</h2><p>${escapeHtml(doctor.bio)}</p></section>` : ''}
     ${doctor.address ? `<p>العنوان: ${escapeHtml(doctor.address)}</p>` : ''}
+    ${doctor.availability ? `<p>مواعيد العمل: ${escapeHtml(doctor.availability)}</p>` : ''}
     ${doctor.fee ? `<p>سعر الكشف: ${escapeHtml(doctor.fee)} ج.م</p>` : ''}
   </main>
 </div>`;
@@ -1876,7 +1901,7 @@ updatedHtml = updatedHtml.replace(
   // إدراج البيانات داخل head قبل إغلاقه
   return updatedHtml.replace(
     /<\/head>/i,
-    `${metaTags}\n</head>`
+    `${metaTags}\n    <script>window.__INITIAL_DOCTOR__ = ${safeInitialDoctorJson};</script>\n</head>`
   );
 }
 
@@ -2447,7 +2472,10 @@ app.get(['/dr/:slugOrId', '/doctor/:slugOrId'], async (req, res) => {
     return res.status(200).send(customHtml);
   } catch (err) {
     console.error('Error in /dr/ meta:', err);
-    return res.redirect(302, 'https://www.doctoreg.online/');
+    res.set('Retry-After', '300');
+    return res.status(503).send(
+      '<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="robots" content="noindex"><title>جاري تحديث الصفحة</title></head><body><p>الخدمة مشغولة مؤقتاً، يرجى المحاولة بعد قليل.</p></body></html>'
+    );
   }
 });
 
