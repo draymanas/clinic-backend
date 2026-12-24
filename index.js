@@ -366,8 +366,8 @@ const slugifyArabic = (text) => {
     if (!text) return '';
 
     return String(text)
-        .trim()
         .replace(/[\/#?&\\:*"'<>|(),.]/g, '')
+        .trim()
         .replace(/\s+/g, '-')
         .replace(/-+/g, '-');
 };
@@ -5418,6 +5418,333 @@ app.get('/api/accounting/payments', requireAdmin, async (req, res) => {
     return res.status(500).json({
       success: false,
       error: 'حدث خطأ أثناء جلب سجل التحويلات'
+    });
+  }
+});
+
+
+// ==========================================================
+// 📢 تكامل Facebook Pages عبر Meta Graph API (دكتور EG + العيادة)
+// ==========================================================
+// ملاحظة أمنية: تُقرأ جميع المفاتيح من متغيرات البيئة (.env) فقط ولا تُكتب داخل الكود.
+
+const FB_GRAPH_VERSION = (process.env.FB_GRAPH_VERSION || 'v21.0').trim();
+const FB_MIN_SCHEDULE_LEAD_SEC = 10 * 60; // Meta minimum: 10 minutes
+const FB_MAX_SCHEDULE_LEAD_SEC = 30 * 24 * 60 * 60; // Meta maximum: 30 days
+
+function getFacebookPageConfig(target) {
+  const key = target === 'clinic' ? 'clinic' : target === 'doctoreg' ? 'doctoreg' : null;
+  if (!key) return null;
+
+  const pageId = key === 'clinic'
+    ? (process.env.FB_CLINIC_PAGE_ID || '').trim()
+    : (process.env.FB_DOCTOREG_PAGE_ID || '').trim();
+
+  const accessToken = key === 'clinic'
+    ? (process.env.FB_CLINIC_PAGE_TOKEN || '').trim()
+    : (process.env.FB_DOCTOREG_PAGE_TOKEN || '').trim();
+
+  const label = key === 'clinic'
+    ? 'صفحة عيادة د. أيمن عجيب'
+    : 'صفحة موقع دكتور EG';
+
+  return {
+    key,
+    label,
+    pageId,
+    accessToken,
+    configured: Boolean(pageId && accessToken)
+  };
+}
+
+function parseScheduledUnixSeconds(input) {
+  if (input === undefined || input === null || String(input).trim() === '') {
+    return null;
+  }
+
+  let unixSec;
+  if (typeof input === 'number' && Number.isFinite(input)) {
+    unixSec = Math.floor(input > 1e12 ? input / 1000 : input);
+  } else {
+    const str = String(input).trim();
+    if (/^\d+$/.test(str)) {
+      const n = Number(str);
+      unixSec = Math.floor(n > 1e12 ? n / 1000 : n);
+    } else {
+      const ms = Date.parse(str);
+      if (Number.isNaN(ms)) {
+        throw new Error('صيغة تاريخ الجدولة غير صحيحة (استخدم ISO مثل 2026-12-25T18:00:00+02:00)');
+      }
+      unixSec = Math.floor(ms / 1000);
+    }
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (unixSec < nowSec + FB_MIN_SCHEDULE_LEAD_SEC) {
+    throw new Error('وقت الجدولة يجب أن يكون بعد 10 دقائق على الأقل من الآن');
+  }
+  if (unixSec > nowSec + FB_MAX_SCHEDULE_LEAD_SEC) {
+    throw new Error('وقت الجدولة يجب ألا يتجاوز 30 يومًا من الآن (قيد Meta API)');
+  }
+
+  return unixSec;
+}
+
+function buildFacebookArticleMessage(article, target) {
+  const articleUrl = `https://www.doctoreg.online/medical-articles/${encodeURIComponent(article.slug)}`;
+  const bookingUrl = target === 'clinic'
+    ? 'https://www.doctoreg.online/d/ayman'
+    : (article.specialty
+        ? `https://www.doctoreg.online/doctors/${encodeURIComponent(article.specialty.trim().replace(/\s+/g, '-'))}`
+        : 'https://www.doctoreg.online/doctors');
+
+  const lines = [
+    `🩺 ${article.title}`,
+    ''
+  ];
+
+  if (article.summary?.trim()) {
+    lines.push(article.summary.trim(), '');
+  }
+
+  lines.push(`📖 اقرأ المقال كاملًا من هنا:\n${articleUrl}`, '');
+  lines.push(
+    target === 'clinic'
+      ? `📅 لحجز كشف مع د. أيمن عجيب:\n${bookingUrl}`
+      : `👨‍⚕️ لحجز موعد مع طبيب متخصص:\n${bookingUrl}`,
+    ''
+  );
+
+  const hashtags = ['#دكتور_EG', '#صحتك_أهم', '#معلومات_طبية'];
+  if (article.specialty?.trim()) {
+    hashtags.push('#' + article.specialty.trim().replace(/\s+/g, '_'));
+  }
+  lines.push(hashtags.join(' '));
+  lines.push('', '⚠️ هذا المحتوى للتوعية الصحية فقط ولا يغني عن استشارة الطبيب المختص.');
+
+  return lines.join('\n');
+}
+
+async function publishToFacebookPage({ target, message, link = null, imageUrl = null, scheduledUnix = null, dryRun = false }) {
+  const cfg = getFacebookPageConfig(target);
+  if (!cfg) {
+    const err = new Error('الصفحة المستهدفة غير صالحة (اختر doctoreg أو clinic)');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanMessage = typeof message === 'string' ? message.trim() : '';
+  if (!cleanMessage) {
+    const err = new Error('نص المنشور مطلوب');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const usePhotoEndpoint = Boolean(imageUrl && /^https?:\/\//i.test(String(imageUrl).trim()));
+  const edge = usePhotoEndpoint ? 'photos' : 'feed';
+  const graphUrl = `https://graph.facebook.com/${FB_GRAPH_VERSION}/${encodeURIComponent(cfg.pageId || 'PAGE_ID_NOT_SET')}/${edge}`;
+
+  const payload = usePhotoEndpoint
+    ? {
+        url: String(imageUrl).trim(),
+        caption: cleanMessage
+      }
+    : {
+        message: cleanMessage,
+        ...(link && /^https?:\/\//i.test(String(link).trim()) ? { link: String(link).trim() } : {})
+      };
+
+  if (scheduledUnix !== null) {
+    payload.published = false;
+    payload.scheduled_publish_time = scheduledUnix;
+  }
+
+  if (dryRun) {
+    return {
+      dry_run: true,
+      target: cfg.key,
+      page_label: cfg.label,
+      configured: cfg.configured,
+      endpoint: graphUrl,
+      mode: scheduledUnix !== null ? 'scheduled' : 'immediate',
+      scheduled_iso: scheduledUnix !== null ? new Date(scheduledUnix * 1000).toISOString() : null,
+      payload
+    };
+  }
+
+  if (!cfg.configured) {
+    const envPrefix = cfg.key === 'clinic' ? 'FB_CLINIC' : 'FB_DOCTOREG';
+    const err = new Error(`إعدادات ${cfg.label} غير مكتملة. أضف ${envPrefix}_PAGE_ID و ${envPrefix}_PAGE_TOKEN في متغيرات البيئة.`);
+    err.statusCode = 503;
+    throw err;
+  }
+
+  const formParams = new URLSearchParams();
+  Object.entries(payload).forEach(([k, v]) => formParams.append(k, String(v)));
+  formParams.append('access_token', cfg.accessToken);
+
+  try {
+    const fbRes = await axios.post(graphUrl, formParams.toString(), {
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      timeout: 20000
+    });
+
+    return {
+      dry_run: false,
+      target: cfg.key,
+      page_label: cfg.label,
+      mode: scheduledUnix !== null ? 'scheduled' : 'immediate',
+      scheduled_iso: scheduledUnix !== null ? new Date(scheduledUnix * 1000).toISOString() : null,
+      fb_post_id: fbRes.data?.post_id || fbRes.data?.id || null,
+      fb_photo_id: usePhotoEndpoint ? (fbRes.data?.id || null) : null
+    };
+  } catch (apiErr) {
+    // لا نطبع الـ access_token أو كامل تفاصيل الطلب في السجلات
+    const metaError = apiErr.response?.data?.error;
+    const safeMsg = metaError?.message || apiErr.message || 'فشل الاتصال بـ Meta Graph API';
+    const err = new Error(`خطأ من فيسبوك: ${safeMsg}`);
+    err.statusCode = apiErr.response?.status && apiErr.response.status >= 400 ? apiErr.response.status : 502;
+    err.fbCode = metaError?.code || null;
+    throw err;
+  }
+}
+
+// 1) حالة ربط صفحات الفيسبوك (دون إرجاع أي مفاتيح سرية)
+app.get('/api/admin/facebook/status', requireAdmin, (req, res) => {
+  const doctoreg = getFacebookPageConfig('doctoreg');
+  const clinic = getFacebookPageConfig('clinic');
+
+  return res.json({
+    success: true,
+    graph_version: FB_GRAPH_VERSION,
+    pages: {
+      doctoreg: {
+        label: doctoreg.label,
+        configured: doctoreg.configured,
+        page_id_set: Boolean(doctoreg.pageId),
+        token_set: Boolean(doctoreg.accessToken)
+      },
+      clinic: {
+        label: clinic.label,
+        configured: clinic.configured,
+        page_id_set: Boolean(clinic.pageId),
+        token_set: Boolean(clinic.accessToken)
+      }
+    }
+  });
+});
+
+// 2) نشر أو جدولة منشور مخصص على صفحة دكتور EG أو صفحة العيادة
+app.post('/api/admin/facebook/publish', requireAdmin, async (req, res) => {
+  try {
+    const {
+      target = 'doctoreg',
+      message,
+      link = null,
+      image_url = null,
+      scheduled_publish_time = null,
+      dry_run = false
+    } = req.body || {};
+
+    let scheduledUnix = null;
+    try {
+      scheduledUnix = parseScheduledUnixSeconds(scheduled_publish_time);
+    } catch (timeErr) {
+      return res.status(400).json({ success: false, error: timeErr.message });
+    }
+
+    const result = await publishToFacebookPage({
+      target,
+      message,
+      link,
+      imageUrl: image_url,
+      scheduledUnix,
+      dryRun: Boolean(dry_run)
+    });
+
+    return res.json({
+      success: true,
+      result
+    });
+  } catch (error) {
+    console.error('❌ خطأ نشر فيسبوك:', error.message);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      error: error.message,
+      fb_code: error.fbCode || null
+    });
+  }
+});
+
+// 3) نشر أو جدولة مقال محفوظ من قاعدة البيانات مباشرة على فيسبوك
+app.post('/api/admin/facebook/publish-article/:id', requireAdmin, async (req, res) => {
+  try {
+    const articleId = Number(req.params.id);
+    if (!Number.isSafeInteger(articleId) || articleId <= 0) {
+      return res.status(400).json({ success: false, error: 'رقم المقال غير صحيح' });
+    }
+
+    const {
+      target = 'doctoreg',
+      custom_message = null,
+      scheduled_publish_time = null,
+      include_image = true,
+      dry_run = false
+    } = req.body || {};
+
+    const dbRes = await pool.query(
+      `SELECT id, title, slug, summary, specialty, image_url, status
+       FROM medical_articles
+       WHERE id = $1
+       LIMIT 1`,
+      [articleId]
+    );
+
+    if (dbRes.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'المقال غير موجود' });
+    }
+
+    const article = dbRes.rows[0];
+    let scheduledUnix = null;
+    try {
+      scheduledUnix = parseScheduledUnixSeconds(scheduled_publish_time);
+    } catch (timeErr) {
+      return res.status(400).json({ success: false, error: timeErr.message });
+    }
+
+    const message = custom_message && String(custom_message).trim()
+      ? String(custom_message).trim()
+      : buildFacebookArticleMessage(article, target);
+
+    const articleUrl = `https://www.doctoreg.online/medical-articles/${encodeURIComponent(article.slug)}`;
+    const imageUrl = include_image && article.image_url ? article.image_url : null;
+
+    const result = await publishToFacebookPage({
+      target,
+      message,
+      link: imageUrl ? null : articleUrl,
+      imageUrl,
+      scheduledUnix,
+      dryRun: Boolean(dry_run)
+    });
+
+    return res.json({
+      success: true,
+      article: {
+        id: article.id,
+        title: article.title,
+        slug: article.slug,
+        status: article.status
+      },
+      message_preview: message,
+      result
+    });
+  } catch (error) {
+    console.error('❌ خطأ نشر مقال على فيسبوك:', error.message);
+    return res.status(error.statusCode || 500).json({
+      success: false,
+      error: error.message,
+      fb_code: error.fbCode || null
     });
   }
 });
