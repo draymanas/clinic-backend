@@ -2726,6 +2726,8 @@ app.get('/a/:slug', async (req, res) => {
   <meta property="og:description" content="${safeDescription}">
   <meta property="og:image" content="${safeImage}">
   <meta property="og:image:secure_url" content="${safeImage}">
+  <meta property="og:image:width" content="1344">
+  <meta property="og:image:height" content="756">
   <meta property="og:url" content="${safeShareUrl}">
 
   <meta name="twitter:card" content="summary_large_image">
@@ -2867,6 +2869,9 @@ app.get('/medical-articles/:slug', async (req, res) => {
     <meta property="og:description" content="${escapeHtml(pageDesc)}" />
     <meta property="og:url" content="${escapeHtml(articleUrl)}" />
     <meta property="og:image" content="${escapeHtml(imageUrl)}" />
+    <meta property="og:image:secure_url" content="${escapeHtml(imageUrl)}" />
+    <meta property="og:image:width" content="1344" />
+    <meta property="og:image:height" content="756" />
     <meta name="twitter:card" content="summary_large_image" />
     <meta name="twitter:title" content="${escapeHtml(article.seo_title || article.title)}" />
     <meta name="twitter:description" content="${escapeHtml(pageDesc)}" />
@@ -5475,6 +5480,24 @@ app.get('/api/accounting/payments', requireAdmin, async (req, res) => {
 const FB_GRAPH_VERSION = (process.env.FB_GRAPH_VERSION || 'v21.0').trim();
 const FB_MIN_SCHEDULE_LEAD_SEC = 10 * 60; // Meta minimum: 10 minutes
 const FB_MAX_SCHEDULE_LEAD_SEC = 30 * 24 * 60 * 60; // Meta maximum: 30 days
+const FB_TOKEN_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
+const FB_ADVISORY_LOCK_KEY = 789456123;
+const fbResolvedTokenCache = new Map();
+
+async function sendFacebookTelegramNotice(text) {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  const chatId = process.env.TELEGRAM_CHAT_ID;
+  if (!token || !chatId) return;
+  try {
+    await axios.post(
+      `https://api.telegram.org/bot${token}/sendMessage`,
+      { chat_id: chatId, text, disable_web_page_preview: true },
+      { timeout: 10000 }
+    );
+  } catch (tgErr) {
+    console.warn('⚠️ [FB Telegram] تعذر إرسال الإشعار:', tgErr.message);
+  }
+}
 
 function getFacebookPageConfig(target) {
   const key = target === 'clinic' ? 'clinic' : target === 'doctoreg' ? 'doctoreg' : null;
@@ -5623,38 +5646,61 @@ async function publishToFacebookPage({ target, message, link = null, imageUrl = 
     throw err;
   }
 
-  // تحويل توكن المستخدم طويل الأمد تلقائياً إلى توكن الصفحة عند النشر
+  // Cache للتوكن المحوّل لتجنب استدعاء /me/accounts مع كل منشور
+  const tokenHash = crypto
+    .createHash('sha256')
+    .update(cfg.accessToken)
+    .digest('hex')
+    .slice(0, 16);
+  const cacheKey = `${cfg.key}:${cfg.pageId}:${tokenHash}`;
+  const cached = fbResolvedTokenCache.get(cacheKey);
+
   let effectivePageToken = cfg.accessToken;
-  try {
-    const accRes = await axios.get(
-      `https://graph.facebook.com/${FB_GRAPH_VERSION}/me/accounts`,
-      {
-        params: {
-          fields: 'id,access_token',
-          limit: 100,
-          access_token: cfg.accessToken
-        },
-        timeout: 15000
-      }
-    );
-    const pages = Array.isArray(accRes.data?.data) ? accRes.data.data : [];
-    const matchedPage = pages.find((p) => String(p.id) === String(cfg.pageId));
-    if (matchedPage?.access_token) {
-      effectivePageToken = matchedPage.access_token;
-    } else {
-      const pageRes = await axios.get(
-        `https://graph.facebook.com/${FB_GRAPH_VERSION}/${encodeURIComponent(cfg.pageId)}`,
+  if (cached && cached.expiresAt > Date.now()) {
+    effectivePageToken = cached.token;
+  } else {
+    try {
+      const authHeaders = { Authorization: `Bearer ${cfg.accessToken}` };
+      const accRes = await axios.get(
+        `https://graph.facebook.com/${FB_GRAPH_VERSION}/me/accounts`,
         {
-          params: { fields: 'access_token', access_token: cfg.accessToken },
+          headers: authHeaders,
+          params: { fields: 'id,access_token', limit: 100 },
           timeout: 15000
         }
       );
-      if (pageRes.data?.access_token) {
-        effectivePageToken = pageRes.data.access_token;
+      const pages = Array.isArray(accRes.data?.data) ? accRes.data.data : [];
+      const matchedPage = pages.find((p) => String(p.id) === String(cfg.pageId));
+      if (matchedPage?.access_token) {
+        effectivePageToken = matchedPage.access_token;
+      } else {
+        const pageRes = await axios.get(
+          `https://graph.facebook.com/${FB_GRAPH_VERSION}/${encodeURIComponent(cfg.pageId)}`,
+          {
+            headers: authHeaders,
+            params: { fields: 'access_token' },
+            timeout: 15000
+          }
+        );
+        if (pageRes.data?.access_token) {
+          effectivePageToken = pageRes.data.access_token;
+        }
       }
+      fbResolvedTokenCache.set(cacheKey, {
+        token: effectivePageToken,
+        expiresAt: Date.now() + FB_TOKEN_CACHE_TTL_MS
+      });
+    } catch (resolveErr) {
+      const metaCode = resolveErr.response?.data?.error?.code;
+      const metaMsg = resolveErr.response?.data?.error?.message || resolveErr.message;
+      // لا نطبع التوكن — فقط تحذير مختصر لو فشل التحويل (قد يكون التوكن بالفعل Page Token)
+      console.warn(`⚠️ [FB Token] تعذر تحويل التوكن عبر /me/accounts (${cfg.key}, code=${metaCode || 'n/a'}): ${metaMsg}`);
+      // نحفظ التوكن الأصلي مؤقتًا (15 دقيقة) لتجنب تكرار المحاولات الفاشلة إن كان Page Token بالفعل
+      fbResolvedTokenCache.set(cacheKey, {
+        token: cfg.accessToken,
+        expiresAt: Date.now() + 15 * 60 * 1000
+      });
     }
-  } catch (resolveErr) {
-    // إذا كان التوكن الموضوع بالفعل توكن صفحة نستخدمه مباشرة
   }
 
   const formParams = new URLSearchParams();
@@ -5767,6 +5813,7 @@ app.post('/api/admin/facebook/publish-article/:id', requireAdmin, async (req, re
       custom_message = null,
       scheduled_publish_time = null,
       include_image = true,
+      post_mode = 'photo',
       dry_run = false
     } = req.body || {};
 
@@ -5783,6 +5830,13 @@ app.post('/api/admin/facebook/publish-article/:id', requireAdmin, async (req, re
     }
 
     const article = dbRes.rows[0];
+    if (!dry_run && article.status !== 'published') {
+      return res.status(400).json({
+        success: false,
+        error: 'لا يمكن نشر أو جدولة مقال مسودة (draft) فعليًا على فيسبوك لأن رابطه سيكون 404. انشر المقال على الموقع أولًا أو استخدم الاختبار (dry_run).'
+      });
+    }
+
     let scheduledUnix = null;
     try {
       scheduledUnix = parseScheduledUnixSeconds(scheduled_publish_time);
@@ -5795,7 +5849,8 @@ app.post('/api/admin/facebook/publish-article/:id', requireAdmin, async (req, re
       : buildFacebookArticleMessage(article, target);
 
     const articleUrl = `https://www.doctoreg.online/medical-articles/${encodeURIComponent(article.slug)}`;
-    const imageUrl = include_image && article.image_url ? article.image_url : null;
+    const useLinkCard = post_mode === 'link';
+    const imageUrl = !useLinkCard && include_image && article.image_url ? article.image_url : null;
 
     const result = await publishToFacebookPage({
       target,
@@ -5805,6 +5860,60 @@ app.post('/api/admin/facebook/publish-article/:id', requireAdmin, async (req, re
       scheduledUnix,
       dryRun: Boolean(dry_run)
     });
+
+    // منع إعادة نشر نفس المقال تلقائيًا في نفس الليلة بعد نشره يدويًا
+    if (!dry_run && scheduledUnix === null) {
+      const fbPostId = result.fb_post_id || result.fb_photo_id || null;
+      if (target === 'doctoreg') {
+        try {
+          await ensureFacebookAutoPublishSchema();
+          await pool.query(
+            `UPDATE medical_articles
+             SET
+               fb_auto_posted_at = NOW(),
+               fb_auto_post_count = COALESCE(fb_auto_post_count, 0) + 1,
+               fb_last_post_id = $2
+             WHERE id = $1`,
+            [article.id, fbPostId]
+          );
+          await pool.query(
+            `INSERT INTO fb_scheduler_state (key, last_run_at, last_article_id)
+             VALUES ('doctoreg_articles', NOW(), $1)
+             ON CONFLICT (key)
+             DO UPDATE SET
+               last_run_at = EXCLUDED.last_run_at,
+               last_article_id = EXCLUDED.last_article_id`,
+            [article.id]
+          );
+        } catch (trackErr) {
+          console.warn('⚠️ [FB Manual] تم النشر لكن تعذر تحديث سجل الجدولة:', trackErr.message);
+        }
+      } else if (target === 'clinic') {
+        try {
+          await ensureFacebookClinicAutoPublishSchema();
+          await pool.query(
+            `UPDATE medical_articles
+             SET
+               fb_clinic_auto_posted_at = NOW(),
+               fb_clinic_auto_post_count = COALESCE(fb_clinic_auto_post_count, 0) + 1,
+               fb_clinic_last_post_id = $2
+             WHERE id = $1`,
+            [article.id, fbPostId]
+          );
+          await pool.query(
+            `INSERT INTO fb_scheduler_state (key, last_run_at, last_article_id)
+             VALUES ('clinic_page', NOW(), $1)
+             ON CONFLICT (key)
+             DO UPDATE SET
+               last_run_at = EXCLUDED.last_run_at,
+               last_article_id = EXCLUDED.last_article_id`,
+            [article.id]
+          );
+        } catch (trackErr) {
+          console.warn('⚠️ [FB Clinic Manual] تم النشر لكن تعذر تحديث سجل جدولة العيادة:', trackErr.message);
+        }
+      }
+    }
 
     return res.json({
       success: true,
@@ -5839,7 +5948,8 @@ async function ensureFacebookAutoPublishSchema() {
     ALTER TABLE medical_articles
     ADD COLUMN IF NOT EXISTS fb_auto_posted_at TIMESTAMPTZ,
     ADD COLUMN IF NOT EXISTS fb_auto_post_count INTEGER NOT NULL DEFAULT 0,
-    ADD COLUMN IF NOT EXISTS fb_last_post_id TEXT
+    ADD COLUMN IF NOT EXISTS fb_last_post_id TEXT,
+    ADD COLUMN IF NOT EXISTS fb_skip_auto_post BOOLEAN NOT NULL DEFAULT FALSE
   `);
   await pool.query(`
     CREATE TABLE IF NOT EXISTS fb_scheduler_state (
@@ -5886,8 +5996,23 @@ async function runFacebookAutoPublishCycle({ force = false, dryRun = false } = {
   }
 
   fbAutoPublishRunning = true;
+  let lockClient = null;
+  let lockAcquired = false;
   try {
     await ensureFacebookAutoPublishSchema();
+
+    // قفل PostgreSQL لمنع تكرار النشر إذا عملت نسختان من السيرفر أثناء Deploy على Render
+    if (!dryRun) {
+      lockClient = await pool.connect();
+      const lockRes = await lockClient.query(
+        'SELECT pg_try_advisory_lock($1) AS locked',
+        [FB_ADVISORY_LOCK_KEY]
+      );
+      lockAcquired = Boolean(lockRes.rows[0]?.locked);
+      if (!lockAcquired) {
+        return { skipped: true, reason: 'locked_by_another_instance' };
+      }
+    }
 
     const targetCairoHour = Math.min(
       23,
@@ -5919,6 +6044,7 @@ async function runFacebookAutoPublishCycle({ force = false, dryRun = false } = {
         published_at, created_at, fb_auto_posted_at, fb_auto_post_count
       FROM medical_articles
       WHERE status = 'published'
+        AND COALESCE(fb_skip_auto_post, FALSE) = FALSE
       ORDER BY
         fb_auto_posted_at ASC NULLS FIRST,
         COALESCE(published_at, created_at) DESC,
@@ -5966,6 +6092,9 @@ async function runFacebookAutoPublishCycle({ force = false, dryRun = false } = {
       );
 
       console.log(`✅ [FB AutoPublish] تم نشر المقال #${article.id} (${article.title}) على صفحة دكتور EG`);
+      await sendFacebookTelegramNotice(
+        `✅ تم النشر التلقائي على صفحة دكتور EG\nالمقال: ${article.title}\nرقم المنشور: ${fbPostId || 'غير متاح'}\nالرابط: ${articleUrl}`
+      );
     }
 
     return {
@@ -5979,7 +6108,20 @@ async function runFacebookAutoPublishCycle({ force = false, dryRun = false } = {
       },
       result
     };
+  } catch (err) {
+    if (!dryRun) {
+      await sendFacebookTelegramNotice(
+        `❌ فشل النشر التلقائي على صفحة دكتور EG\nالسبب: ${err.message}`
+      );
+    }
+    throw err;
   } finally {
+    if (lockClient) {
+      if (lockAcquired) {
+        await lockClient.query('SELECT pg_advisory_unlock($1)', [FB_ADVISORY_LOCK_KEY]).catch(() => {});
+      }
+      lockClient.release();
+    }
     fbAutoPublishRunning = false;
   }
 }
@@ -6007,14 +6149,15 @@ app.get('/api/admin/facebook/auto-publish/status', requireAdmin, async (req, res
       pool.query(`SELECT last_run_at, last_article_id FROM fb_scheduler_state WHERE key = 'doctoreg_articles' LIMIT 1`),
       pool.query(`
         SELECT
-          COUNT(*) FILTER (WHERE status = 'published')::int AS total_published,
-          COUNT(*) FILTER (WHERE status = 'published' AND fb_auto_posted_at IS NULL)::int AS never_posted_count
+          COUNT(*) FILTER (WHERE status = 'published' AND COALESCE(fb_skip_auto_post, FALSE) = FALSE)::int AS total_published,
+          COUNT(*) FILTER (WHERE status = 'published' AND COALESCE(fb_skip_auto_post, FALSE) = FALSE AND fb_auto_posted_at IS NULL)::int AS never_posted_count
         FROM medical_articles
       `),
       pool.query(`
         SELECT id, title, slug, fb_auto_posted_at, fb_auto_post_count
         FROM medical_articles
         WHERE status = 'published'
+          AND COALESCE(fb_skip_auto_post, FALSE) = FALSE
         ORDER BY fb_auto_posted_at ASC NULLS FIRST, COALESCE(published_at, created_at) DESC, id DESC
         LIMIT 1
       `)
@@ -6038,6 +6181,357 @@ app.post('/api/admin/facebook/auto-publish/run-now', requireAdmin, async (req, r
   try {
     const { dry_run = false, force = true } = req.body || {};
     const outcome = await runFacebookAutoPublishCycle({
+      force: Boolean(force),
+      dryRun: Boolean(dry_run)
+    });
+    return res.json({ success: true, ...outcome });
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+  }
+});
+
+// ==========================================================
+// 🏥 النشر التلقائي الدوري لصفحة العيادة الشخصية (د. أيمن عجيب)
+// يجمع بين مقالات المخ والأعصاب (neuro) وبوستات العيادة التوعوية
+// الموعد الافتراضي: كل يومين الساعة 9:00 مساءً بتوقيت القاهرة
+// ==========================================================
+const FB_CLINIC_ADVISORY_LOCK_KEY = 789456124;
+let fbClinicAutoPublishSchemaReady = false;
+let fbClinicAutoPublishRunning = false;
+
+async function ensureFacebookClinicAutoPublishSchema() {
+  if (fbClinicAutoPublishSchemaReady) return;
+  await ensureFacebookAutoPublishSchema();
+  await pool.query(`
+    ALTER TABLE medical_articles
+    ADD COLUMN IF NOT EXISTS fb_clinic_auto_posted_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS fb_clinic_auto_post_count INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS fb_clinic_last_post_id TEXT,
+    ADD COLUMN IF NOT EXISTS fb_clinic_skip_auto_post BOOLEAN NOT NULL DEFAULT FALSE
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS fb_clinic_post_history (
+      post_key TEXT PRIMARY KEY,
+      topic TEXT,
+      posted_at TIMESTAMPTZ,
+      post_count INTEGER NOT NULL DEFAULT 0,
+      last_fb_post_id TEXT
+    )
+  `);
+  fbClinicAutoPublishSchemaReady = true;
+}
+
+function loadClinicTipPosts() {
+  const candidates = [
+    path.join(__dirname, 'clinic-facebook-posts.json'),
+    path.join(__dirname, '..', 'social-media', 'clinic-facebook-posts.json')
+  ];
+  for (const filePath of candidates) {
+    if (fs.existsSync(filePath)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+        if (Array.isArray(raw)) {
+          return raw.filter((p) => p && p.id && p.message && String(p.message).trim());
+        }
+      } catch (err) {
+        console.warn(`⚠️ [FB Clinic] تعذر قراءة ملف بوستات العيادة (${filePath}):`, err.message);
+      }
+    }
+  }
+  return [];
+}
+
+async function getClinicQueueSnapshot() {
+  await ensureFacebookClinicAutoPublishSchema();
+
+  const [neuroRes, historyRes] = await Promise.all([
+    pool.query(`
+      SELECT
+        id, title, slug, summary, specialty, image_url, status,
+        published_at, created_at,
+        fb_clinic_auto_posted_at, fb_clinic_auto_post_count
+      FROM medical_articles
+      WHERE status = 'published'
+        AND article_type = 'neuro'
+        AND COALESCE(fb_clinic_skip_auto_post, FALSE) = FALSE
+      ORDER BY
+        fb_clinic_auto_posted_at ASC NULLS FIRST,
+        COALESCE(published_at, created_at) DESC,
+        id DESC
+    `),
+    pool.query(`
+      SELECT post_key, posted_at, post_count
+      FROM fb_clinic_post_history
+    `)
+  ]);
+
+  const neuroArticles = neuroRes.rows;
+  const historyMap = new Map(historyRes.rows.map((r) => [r.post_key, r]));
+  const tipPosts = loadClinicTipPosts().map((p) => {
+    const h = historyMap.get(p.id);
+    return {
+      ...p,
+      posted_at: h?.posted_at || null,
+      post_count: h?.post_count || 0
+    };
+  });
+
+  // 1) الأولوية لمقالات المخ والأعصاب الجديدة التي لم تُنشر بعد على صفحة العيادة
+  const unpostedNeuro = neuroArticles.find((a) => !a.fb_clinic_auto_posted_at);
+  // 2) بعدها بوستات العيادة التوعوية التي لم تُنشر بعد
+  const unpostedTip = tipPosts.find((p) => !p.posted_at);
+
+  let nextItem = null;
+  if (unpostedNeuro) {
+    nextItem = { kind: 'neuro_article', item: unpostedNeuro, was_new: true };
+  } else if (unpostedTip) {
+    nextItem = { kind: 'clinic_tip', item: unpostedTip, was_new: true };
+  } else {
+    // 3) إعادة تدوير الأقدم نشرًا باستمرار (Evergreen)
+    const allCandidates = [
+      ...neuroArticles.map((a) => ({
+        kind: 'neuro_article',
+        item: a,
+        was_new: false,
+        ts: a.fb_clinic_auto_posted_at ? new Date(a.fb_clinic_auto_posted_at).getTime() : 0
+      })),
+      ...tipPosts.map((p) => ({
+        kind: 'clinic_tip',
+        item: p,
+        was_new: false,
+        ts: p.posted_at ? new Date(p.posted_at).getTime() : 0
+      }))
+    ];
+    allCandidates.sort((a, b) => a.ts - b.ts);
+    if (allCandidates.length > 0) {
+      const chosen = allCandidates[0];
+      nextItem = { kind: chosen.kind, item: chosen.item, was_new: false };
+    }
+  }
+
+  return {
+    counts: {
+      neuro_total: neuroArticles.length,
+      neuro_never_posted: neuroArticles.filter((a) => !a.fb_clinic_auto_posted_at).length,
+      clinic_tips_total: tipPosts.length,
+      clinic_tips_never_posted: tipPosts.filter((p) => !p.posted_at).length
+    },
+    nextItem
+  };
+}
+
+async function runFacebookClinicAutoPublishCycle({ force = false, dryRun = false } = {}) {
+  if (fbClinicAutoPublishRunning) {
+    return { skipped: true, reason: 'already_running' };
+  }
+
+  const cfg = getFacebookPageConfig('clinic');
+  if (!cfg || !cfg.configured) {
+    return { skipped: true, reason: 'clinic_facebook_not_configured' };
+  }
+
+  fbClinicAutoPublishRunning = true;
+  let lockClient = null;
+  let lockAcquired = false;
+  try {
+    await ensureFacebookClinicAutoPublishSchema();
+
+    if (!dryRun) {
+      lockClient = await pool.connect();
+      const lockRes = await lockClient.query(
+        'SELECT pg_try_advisory_lock($1) AS locked',
+        [FB_CLINIC_ADVISORY_LOCK_KEY]
+      );
+      lockAcquired = Boolean(lockRes.rows[0]?.locked);
+      if (!lockAcquired) {
+        return { skipped: true, reason: 'locked_by_another_instance' };
+      }
+    }
+
+    const targetCairoHour = Math.min(
+      23,
+      Math.max(0, Number(process.env.FB_CLINIC_AUTO_POST_CAIRO_HOUR || 21))
+    );
+    const intervalDays = Math.max(
+      1,
+      Number(process.env.FB_CLINIC_AUTO_POST_INTERVAL_DAYS || 2)
+    );
+    const cairoNow = getCairoClock(new Date());
+
+    if (!force) {
+      if (cairoNow.hour < targetCairoHour) {
+        return { skipped: true, reason: 'before_target_hour', cairoHour: cairoNow.hour };
+      }
+
+      const stateRes = await pool.query(
+        `SELECT last_run_at FROM fb_scheduler_state WHERE key = 'clinic_page' LIMIT 1`
+      );
+      const lastRunAt = stateRes.rows[0]?.last_run_at || null;
+      if (lastRunAt) {
+        const daysSinceLast = getCairoDaysDiff(lastRunAt, new Date());
+        if (daysSinceLast < intervalDays) {
+          return { skipped: true, reason: 'interval_not_reached', daysSinceLast, intervalDays };
+        }
+      }
+    }
+
+    const { nextItem } = await getClinicQueueSnapshot();
+    if (!nextItem) {
+      return { skipped: true, reason: 'no_clinic_content_available' };
+    }
+
+    let message;
+    let link = null;
+    let imageUrl = null;
+    let titleLabel;
+    let refId = null;
+
+    if (nextItem.kind === 'neuro_article') {
+      const article = nextItem.item;
+      titleLabel = article.title;
+      refId = article.id;
+      message = buildFacebookArticleMessage(article, 'clinic');
+      const articleUrl = `https://www.doctoreg.online/medical-articles/${encodeURIComponent(article.slug)}`;
+      imageUrl = article.image_url ? article.image_url : null;
+      link = imageUrl ? null : articleUrl;
+    } else {
+      const tip = nextItem.item;
+      titleLabel = tip.topic || tip.id;
+      message = String(tip.message).trim();
+      imageUrl = tip.image_url && /^https?:\/\//i.test(tip.image_url) ? tip.image_url : null;
+      link = imageUrl ? null : (tip.link || 'https://www.doctoreg.online/d/ayman');
+    }
+
+    const result = await publishToFacebookPage({
+      target: 'clinic',
+      message,
+      link,
+      imageUrl,
+      dryRun: Boolean(dryRun)
+    });
+
+    if (!dryRun) {
+      const fbPostId = result.fb_post_id || result.fb_photo_id || null;
+
+      if (nextItem.kind === 'neuro_article') {
+        await pool.query(
+          `UPDATE medical_articles
+           SET
+             fb_clinic_auto_posted_at = NOW(),
+             fb_clinic_auto_post_count = COALESCE(fb_clinic_auto_post_count, 0) + 1,
+             fb_clinic_last_post_id = $2
+           WHERE id = $1`,
+          [nextItem.item.id, fbPostId]
+        );
+      } else {
+        await pool.query(
+          `INSERT INTO fb_clinic_post_history (post_key, topic, posted_at, post_count, last_fb_post_id)
+           VALUES ($1, $2, NOW(), 1, $3)
+           ON CONFLICT (post_key)
+           DO UPDATE SET
+             topic = EXCLUDED.topic,
+             posted_at = NOW(),
+             post_count = fb_clinic_post_history.post_count + 1,
+             last_fb_post_id = EXCLUDED.last_fb_post_id`,
+          [nextItem.item.id, titleLabel, fbPostId]
+        );
+      }
+
+      await pool.query(
+        `INSERT INTO fb_scheduler_state (key, last_run_at, last_article_id)
+         VALUES ('clinic_page', NOW(), $1)
+         ON CONFLICT (key)
+         DO UPDATE SET
+           last_run_at = EXCLUDED.last_run_at,
+           last_article_id = EXCLUDED.last_article_id`,
+        [refId]
+      );
+
+      console.log(`✅ [FB Clinic AutoPublish] تم نشر (${nextItem.kind}: ${titleLabel}) على صفحة العيادة`);
+      await sendFacebookTelegramNotice(
+        `✅ تم النشر التلقائي على صفحة عيادة د. أيمن عجيب\nالنوع: ${nextItem.kind === 'neuro_article' ? 'مقال مخ وأعصاب' : 'بوست توعوي للعيادة'}\nالعنوان: ${titleLabel}\nرقم المنشور: ${fbPostId || 'غير متاح'}`
+      );
+    }
+
+    return {
+      skipped: false,
+      dry_run: Boolean(dryRun),
+      kind: nextItem.kind,
+      title: titleLabel,
+      was_new: nextItem.was_new,
+      message_preview: message,
+      result
+    };
+  } catch (err) {
+    if (!dryRun) {
+      await sendFacebookTelegramNotice(
+        `❌ فشل النشر التلقائي على صفحة عيادة د. أيمن عجيب\nالسبب: ${err.message}`
+      );
+    }
+    throw err;
+  } finally {
+    if (lockClient) {
+      if (lockAcquired) {
+        await lockClient.query('SELECT pg_advisory_unlock($1)', [FB_CLINIC_ADVISORY_LOCK_KEY]).catch(() => {});
+      }
+      lockClient.release();
+    }
+    fbClinicAutoPublishRunning = false;
+  }
+}
+
+// تهيئة جداول وأعمدة النشر التلقائي لصفحة العيادة عند بدء التشغيل
+ensureFacebookClinicAutoPublishSchema().catch((err) => {
+  console.error('⚠️ تعذر تهيئة جدول النشر التلقائي لصفحة العيادة:', err.message);
+});
+
+// فحص كل ساعة (الدقيقة 35) لضمان التنفيذ عند الساعة 9 مساءً بتوقيت القاهرة كل يومين
+cron.schedule('35 * * * *', async () => {
+  try {
+    await runFacebookClinicAutoPublishCycle();
+  } catch (err) {
+    console.error('❌ [FB Clinic AutoPublish] خطأ أثناء النشر التلقائي:', err.message);
+  }
+});
+
+// حالة جدول النشر التلقائي لصفحة العيادة والمنشور التالي في الدور
+app.get('/api/admin/facebook/clinic-auto-publish/status', requireAdmin, async (req, res) => {
+  try {
+    await ensureFacebookClinicAutoPublishSchema();
+    const cfg = getFacebookPageConfig('clinic');
+    const [stateRes, snapshot] = await Promise.all([
+      pool.query(`SELECT last_run_at, last_article_id FROM fb_scheduler_state WHERE key = 'clinic_page' LIMIT 1`),
+      getClinicQueueSnapshot()
+    ]);
+
+    const next = snapshot.nextItem;
+    return res.json({
+      success: true,
+      configured: Boolean(cfg?.configured),
+      cairo_hour: Math.min(23, Math.max(0, Number(process.env.FB_CLINIC_AUTO_POST_CAIRO_HOUR || 21))),
+      interval_days: Math.max(1, Number(process.env.FB_CLINIC_AUTO_POST_INTERVAL_DAYS || 2)),
+      last_run_at: stateRes.rows[0]?.last_run_at || null,
+      last_article_id: stateRes.rows[0]?.last_article_id || null,
+      counts: snapshot.counts,
+      next_item: next
+        ? {
+            kind: next.kind,
+            title: next.kind === 'neuro_article' ? next.item.title : (next.item.topic || next.item.id),
+            id: next.item.id,
+            was_new: next.was_new
+          }
+        : null
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// تشغيل دورة نشر العيادة يدويًا أو تجريبيًا (للأدمن)
+app.post('/api/admin/facebook/clinic-auto-publish/run-now', requireAdmin, async (req, res) => {
+  try {
+    const { dry_run = false, force = true } = req.body || {};
+    const outcome = await runFacebookClinicAutoPublishCycle({
       force: Boolean(force),
       dryRun: Boolean(dry_run)
     });
