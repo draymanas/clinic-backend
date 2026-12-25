@@ -5480,9 +5480,7 @@ app.get('/api/accounting/payments', requireAdmin, async (req, res) => {
 const FB_GRAPH_VERSION = (process.env.FB_GRAPH_VERSION || 'v21.0').trim();
 const FB_MIN_SCHEDULE_LEAD_SEC = 10 * 60; // Meta minimum: 10 minutes
 const FB_MAX_SCHEDULE_LEAD_SEC = 30 * 24 * 60 * 60; // Meta maximum: 30 days
-const FB_TOKEN_CACHE_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 const FB_ADVISORY_LOCK_KEY = 789456123;
-const fbResolvedTokenCache = new Map();
 
 async function sendFacebookTelegramNotice(text) {
   const token = process.env.TELEGRAM_BOT_TOKEN;
@@ -5646,66 +5644,10 @@ async function publishToFacebookPage({ target, message, link = null, imageUrl = 
     throw err;
   }
 
-  // Cache للتوكن المحوّل لتجنب استدعاء /me/accounts مع كل منشور
-  const tokenHash = crypto
-    .createHash('sha256')
-    .update(cfg.accessToken)
-    .digest('hex')
-    .slice(0, 16);
-  const cacheKey = `${cfg.key}:${cfg.pageId}:${tokenHash}`;
-  const cached = fbResolvedTokenCache.get(cacheKey);
-
-  let effectivePageToken = cfg.accessToken;
-  if (cached && cached.expiresAt > Date.now()) {
-    effectivePageToken = cached.token;
-  } else {
-    try {
-      const authHeaders = { Authorization: `Bearer ${cfg.accessToken}` };
-      const accRes = await axios.get(
-        `https://graph.facebook.com/${FB_GRAPH_VERSION}/me/accounts`,
-        {
-          headers: authHeaders,
-          params: { fields: 'id,access_token', limit: 100 },
-          timeout: 15000
-        }
-      );
-      const pages = Array.isArray(accRes.data?.data) ? accRes.data.data : [];
-      const matchedPage = pages.find((p) => String(p.id) === String(cfg.pageId));
-      if (matchedPage?.access_token) {
-        effectivePageToken = matchedPage.access_token;
-      } else {
-        const pageRes = await axios.get(
-          `https://graph.facebook.com/${FB_GRAPH_VERSION}/${encodeURIComponent(cfg.pageId)}`,
-          {
-            headers: authHeaders,
-            params: { fields: 'access_token' },
-            timeout: 15000
-          }
-        );
-        if (pageRes.data?.access_token) {
-          effectivePageToken = pageRes.data.access_token;
-        }
-      }
-      fbResolvedTokenCache.set(cacheKey, {
-        token: effectivePageToken,
-        expiresAt: Date.now() + FB_TOKEN_CACHE_TTL_MS
-      });
-    } catch (resolveErr) {
-      const metaCode = resolveErr.response?.data?.error?.code;
-      const metaMsg = resolveErr.response?.data?.error?.message || resolveErr.message;
-      // لا نطبع التوكن — فقط تحذير مختصر لو فشل التحويل (قد يكون التوكن بالفعل Page Token)
-      console.warn(`⚠️ [FB Token] تعذر تحويل التوكن عبر /me/accounts (${cfg.key}, code=${metaCode || 'n/a'}): ${metaMsg}`);
-      // نحفظ التوكن الأصلي مؤقتًا (15 دقيقة) لتجنب تكرار المحاولات الفاشلة إن كان Page Token بالفعل
-      fbResolvedTokenCache.set(cacheKey, {
-        token: cfg.accessToken,
-        expiresAt: Date.now() + 15 * 60 * 1000
-      });
-    }
-  }
-
+  // نستخدم توكن الصفحة الدائم (Never-Expiring Page Access Token) مباشرة من متغيرات البيئة
   const formParams = new URLSearchParams();
   Object.entries(payload).forEach(([k, v]) => formParams.append(k, String(v)));
-  formParams.append('access_token', effectivePageToken);
+  formParams.append('access_token', cfg.accessToken);
 
   try {
     const fbRes = await axios.post(graphUrl, formParams.toString(), {
