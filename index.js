@@ -2911,9 +2911,60 @@ app.get('/medical-articles/:slug', async (req, res) => {
     return res.status(200).send(html);
   } catch (err) {
     console.error('❌ خطأ SSR المقال:', err.message);
-    return res.status(500).send('Error loading article');
+   return res.status(500).send('Error loading article');
   }
 });
+
+// ==========================================================
+// 👨‍⚕️ SEO & كارت السوشيال ميديا لصفحة انضمام الأطباء (/join)
+// ==========================================================
+app.get('/join', async (req, res) => {
+  try {
+    const rawHtml = await getFrontendShellHtml();
+    const joinUrl = 'https://www.doctoreg.online/join';
+    const joinTitle = 'انضم مجاناً كطبيب في منصة دكتور EG | عزز ظهور عيادتك على جوجل';
+    const joinOgTitle = 'دكتور.. خلّي اسمك ظاهر أكثر على جوجل! انضم مجاناً إلى دكتور EG';
+    const joinDesc = 'أنشئ صفحتك الطبية مجاناً في منصة دكتور EG، واستقبل حجوزات مرضاك بسهولة مع تنظيم مواعيد العيادة وظهور أقوى في نتائج البحث.';
+    const joinImage = 'https://www.doctoreg.online/join-doctors-card.jpg';
+
+    let html = rawHtml;
+    html = html.replace(/<title\b[^>]*>[\s\S]*?<\/title>/i, `<title>${joinTitle}</title>`);
+    html = html.replace(/<meta\b(?=[^>]*\bname=["']description["'])[^>]*>\s*/gi, '');
+    html = html.replace(/<link\b(?=[^>]*\brel=["']canonical["'])[^>]*>\s*/gi, '');
+    html = html.replace(/<meta\b(?=[^>]*\bproperty=["']og:)[^>]*>\s*/gi, '');
+    html = html.replace(/<meta\b(?=[^>]*\b(?:name|property)=["']twitter:)[^>]*>\s*/gi, '');
+
+    const seoTags = `
+    <link rel="canonical" href="${joinUrl}" />
+    <meta name="description" content="${joinDesc}" />
+    <meta property="og:type" content="website" />
+    <meta property="og:locale" content="ar_EG" />
+    <meta property="og:site_name" content="دكتور EG" />
+    <meta property="og:title" content="${joinOgTitle}" />
+    <meta property="og:description" content="${joinDesc}" />
+    <meta property="og:url" content="${joinUrl}" />
+    <meta property="og:image" content="${joinImage}" />
+    <meta property="og:image:secure_url" content="${joinImage}" />
+    <meta property="og:image:alt" content="انضم مجاناً كطبيب في منصة دكتور EG" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="${joinOgTitle}" />
+    <meta name="twitter:description" content="${joinDesc}" />
+    <meta name="twitter:url" content="${joinUrl}" />
+    <meta name="twitter:image" content="${joinImage}" />
+    `;
+
+    html = html.replace(/<\/head>/i, `${seoTags}\n</head>`);
+
+    res.set('Content-Type', 'text/html; charset=utf-8');
+    res.set('Cache-Control', 'public, max-age=300');
+    return res.status(200).send(html);
+  } catch (err) {
+    console.error('❌ خطأ SSR صفحة انضمام طبيب:', err.message);
+    res.set('Retry-After', '300');
+    return res.status(503).send('Service temporarily unavailable, please retry shortly.');
+  }
+});
+
 // API لتحديث أو حفظ توكن الإشعارات للمريض عند تسجيل الدخول
 app.post('/api/update-patient-token', async (req, res) => {
   const { mobile, fcm_token } = req.body;
