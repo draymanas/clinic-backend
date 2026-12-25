@@ -5793,6 +5793,225 @@ app.post('/api/admin/facebook/publish-article/:id', requireAdmin, async (req, re
   }
 });
 
+// ==========================================================
+// 🤖 النشر التلقائي الدوري للمقالات على صفحة فيسبوك دكتور EG
+// ==========================================================
+let fbAutoPublishColumnsReady = false;
+let fbAutoPublishRunning = false;
+
+async function ensureFacebookAutoPublishSchema() {
+  if (fbAutoPublishColumnsReady) return;
+  await pool.query(`
+    ALTER TABLE medical_articles
+    ADD COLUMN IF NOT EXISTS fb_auto_posted_at TIMESTAMPTZ,
+    ADD COLUMN IF NOT EXISTS fb_auto_post_count INTEGER NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS fb_last_post_id TEXT
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS fb_scheduler_state (
+      key TEXT PRIMARY KEY,
+      last_run_at TIMESTAMPTZ,
+      last_article_id INTEGER
+    )
+  `);
+  fbAutoPublishColumnsReady = true;
+}
+
+function getCairoClock(date = new Date()) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Africa/Cairo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(date);
+
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  const dateStr = `${map.year}-${map.month}-${map.day}`;
+  const hour = Number(map.hour === '24' ? 0 : map.hour);
+  return { dateStr, hour };
+}
+
+function getCairoDaysDiff(fromDate, toDate = new Date()) {
+  const fromStr = getCairoClock(new Date(fromDate)).dateStr;
+  const toStr = getCairoClock(new Date(toDate)).dateStr;
+  const fromMs = Date.parse(`${fromStr}T00:00:00Z`);
+  const toMs = Date.parse(`${toStr}T00:00:00Z`);
+  return Math.round((toMs - fromMs) / 86400000);
+}
+
+async function runFacebookAutoPublishCycle({ force = false, dryRun = false } = {}) {
+  if (fbAutoPublishRunning) {
+    return { skipped: true, reason: 'already_running' };
+  }
+
+  const cfg = getFacebookPageConfig('doctoreg');
+  if (!cfg || !cfg.configured) {
+    return { skipped: true, reason: 'facebook_not_configured' };
+  }
+
+  fbAutoPublishRunning = true;
+  try {
+    await ensureFacebookAutoPublishSchema();
+
+    const targetCairoHour = Math.min(
+      23,
+      Math.max(0, Number(process.env.FB_AUTO_POST_CAIRO_HOUR || 20))
+    );
+    const cairoNow = getCairoClock(new Date());
+
+    if (!force) {
+      if (cairoNow.hour < targetCairoHour) {
+        return { skipped: true, reason: 'before_target_hour', cairoHour: cairoNow.hour };
+      }
+
+      const stateRes = await pool.query(
+        `SELECT last_run_at FROM fb_scheduler_state WHERE key = 'doctoreg_articles' LIMIT 1`
+      );
+      const lastRunAt = stateRes.rows[0]?.last_run_at || null;
+      if (lastRunAt) {
+        const daysSinceLast = getCairoDaysDiff(lastRunAt, new Date());
+        if (daysSinceLast < 2) {
+          return { skipped: true, reason: 'interval_not_reached', daysSinceLast };
+        }
+      }
+    }
+
+    // الأولوية للمقالات الجديدة غير المنشورة على فيسبوك أولاً، ثم الأقدم نشراً عند التكرار
+    const nextRes = await pool.query(`
+      SELECT
+        id, title, slug, summary, specialty, image_url, status,
+        published_at, created_at, fb_auto_posted_at, fb_auto_post_count
+      FROM medical_articles
+      WHERE status = 'published'
+      ORDER BY
+        fb_auto_posted_at ASC NULLS FIRST,
+        COALESCE(published_at, created_at) DESC,
+        id DESC
+      LIMIT 1
+    `);
+
+    if (nextRes.rows.length === 0) {
+      return { skipped: true, reason: 'no_published_articles' };
+    }
+
+    const article = nextRes.rows[0];
+    const message = buildFacebookArticleMessage(article, 'doctoreg');
+    const articleUrl = `https://www.doctoreg.online/medical-articles/${encodeURIComponent(article.slug)}`;
+    const imageUrl = article.image_url ? article.image_url : null;
+
+    const result = await publishToFacebookPage({
+      target: 'doctoreg',
+      message,
+      link: imageUrl ? null : articleUrl,
+      imageUrl,
+      dryRun: Boolean(dryRun)
+    });
+
+    if (!dryRun) {
+      const fbPostId = result.fb_post_id || result.fb_photo_id || null;
+      await pool.query(
+        `UPDATE medical_articles
+         SET
+           fb_auto_posted_at = NOW(),
+           fb_auto_post_count = COALESCE(fb_auto_post_count, 0) + 1,
+           fb_last_post_id = $2
+         WHERE id = $1`,
+        [article.id, fbPostId]
+      );
+
+      await pool.query(
+        `INSERT INTO fb_scheduler_state (key, last_run_at, last_article_id)
+         VALUES ('doctoreg_articles', NOW(), $1)
+         ON CONFLICT (key)
+         DO UPDATE SET
+           last_run_at = EXCLUDED.last_run_at,
+           last_article_id = EXCLUDED.last_article_id`,
+        [article.id]
+      );
+
+      console.log(`✅ [FB AutoPublish] تم نشر المقال #${article.id} (${article.title}) على صفحة دكتور EG`);
+    }
+
+    return {
+      skipped: false,
+      dry_run: Boolean(dryRun),
+      article: {
+        id: article.id,
+        title: article.title,
+        slug: article.slug,
+        was_new: !article.fb_auto_posted_at
+      },
+      result
+    };
+  } finally {
+    fbAutoPublishRunning = false;
+  }
+}
+
+// تهيئة أعمدة وجدول النشر التلقائي عند بدء تشغيل السيرفر
+ensureFacebookAutoPublishSchema().catch((err) => {
+  console.error('⚠️ تعذر تهيئة جدول النشر التلقائي لفيسبوك:', err.message);
+});
+
+// فحص كل ساعة (الدقيقة 15) لضمان التنفيذ عند الساعة 8 مساءً بتوقيت القاهرة يوم بعد يوم
+cron.schedule('15 * * * *', async () => {
+  try {
+    await runFacebookAutoPublishCycle();
+  } catch (err) {
+    console.error('❌ [FB AutoPublish] خطأ أثناء النشر التلقائي:', err.message);
+  }
+});
+
+// فحص حالة جدول النشر التلقائي والمقال التالي في الدور (للأدمن)
+app.get('/api/admin/facebook/auto-publish/status', requireAdmin, async (req, res) => {
+  try {
+    await ensureFacebookAutoPublishSchema();
+    const cfg = getFacebookPageConfig('doctoreg');
+    const [stateRes, countsRes, nextRes] = await Promise.all([
+      pool.query(`SELECT last_run_at, last_article_id FROM fb_scheduler_state WHERE key = 'doctoreg_articles' LIMIT 1`),
+      pool.query(`
+        SELECT
+          COUNT(*) FILTER (WHERE status = 'published')::int AS total_published,
+          COUNT(*) FILTER (WHERE status = 'published' AND fb_auto_posted_at IS NULL)::int AS never_posted_count
+        FROM medical_articles
+      `),
+      pool.query(`
+        SELECT id, title, slug, fb_auto_posted_at, fb_auto_post_count
+        FROM medical_articles
+        WHERE status = 'published'
+        ORDER BY fb_auto_posted_at ASC NULLS FIRST, COALESCE(published_at, created_at) DESC, id DESC
+        LIMIT 1
+      `)
+    ]);
+
+    return res.json({
+      success: true,
+      configured: Boolean(cfg?.configured),
+      last_run_at: stateRes.rows[0]?.last_run_at || null,
+      last_article_id: stateRes.rows[0]?.last_article_id || null,
+      counts: countsRes.rows[0] || { total_published: 0, never_posted_count: 0 },
+      next_article: nextRes.rows[0] || null
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, error: err.message });
+  }
+});
+
+// تشغيل دورة نشر يدوياً أو تجريبياً (للأدمن)
+app.post('/api/admin/facebook/auto-publish/run-now', requireAdmin, async (req, res) => {
+  try {
+    const { dry_run = false, force = true } = req.body || {};
+    const outcome = await runFacebookAutoPublishCycle({
+      force: Boolean(force),
+      dryRun: Boolean(dry_run)
+    });
+    return res.json({ success: true, ...outcome });
+  } catch (err) {
+    return res.status(err.statusCode || 500).json({ success: false, error: err.message });
+  }
+});
 
 app.listen(PORT, () => {
     console.log(`
