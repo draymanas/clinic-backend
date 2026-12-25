@@ -5616,16 +5616,50 @@ async function publishToFacebookPage({ target, message, link = null, imageUrl = 
     };
   }
 
-  if (!cfg.configured) {
+ if (!cfg.configured) {
     const envPrefix = cfg.key === 'clinic' ? 'FB_CLINIC' : 'FB_DOCTOREG';
     const err = new Error(`إعدادات ${cfg.label} غير مكتملة. أضف ${envPrefix}_PAGE_ID و ${envPrefix}_PAGE_TOKEN في متغيرات البيئة.`);
     err.statusCode = 503;
     throw err;
   }
 
+  // تحويل توكن المستخدم طويل الأمد تلقائياً إلى توكن الصفحة عند النشر
+  let effectivePageToken = cfg.accessToken;
+  try {
+    const accRes = await axios.get(
+      `https://graph.facebook.com/${FB_GRAPH_VERSION}/me/accounts`,
+      {
+        params: {
+          fields: 'id,access_token',
+          limit: 100,
+          access_token: cfg.accessToken
+        },
+        timeout: 15000
+      }
+    );
+    const pages = Array.isArray(accRes.data?.data) ? accRes.data.data : [];
+    const matchedPage = pages.find((p) => String(p.id) === String(cfg.pageId));
+    if (matchedPage?.access_token) {
+      effectivePageToken = matchedPage.access_token;
+    } else {
+      const pageRes = await axios.get(
+        `https://graph.facebook.com/${FB_GRAPH_VERSION}/${encodeURIComponent(cfg.pageId)}`,
+        {
+          params: { fields: 'access_token', access_token: cfg.accessToken },
+          timeout: 15000
+        }
+      );
+      if (pageRes.data?.access_token) {
+        effectivePageToken = pageRes.data.access_token;
+      }
+    }
+  } catch (resolveErr) {
+    // إذا كان التوكن الموضوع بالفعل توكن صفحة نستخدمه مباشرة
+  }
+
   const formParams = new URLSearchParams();
   Object.entries(payload).forEach(([k, v]) => formParams.append(k, String(v)));
-  formParams.append('access_token', cfg.accessToken);
+  formParams.append('access_token', effectivePageToken);
 
   try {
     const fbRes = await axios.post(graphUrl, formParams.toString(), {
