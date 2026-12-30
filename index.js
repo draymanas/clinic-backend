@@ -5161,6 +5161,124 @@ app.get('/api/doctor/invoices', requireDoctor, async (req, res) => {
     });
   }
 });
+// 1.6) جلب تفاصيل فاتورة واحدة للطبيب المسجل دخوله لتحميلها PDF (الحجوزات المكتملة فقط)
+app.get('/api/doctor/invoices/:invoiceId/details', requireDoctor, async (req, res) => {
+  try {
+    const invoiceId = Number(req.params.invoiceId);
+    if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
+      return res.status(400).json({ success: false, error: 'رقم الفاتورة غير صحيح' });
+    }
+
+    const invResult = await pool.query(`
+      SELECT
+        i.id,
+        i.doctor_id,
+        i.invoice_year,
+        i.invoice_month,
+        i.invoice_total,
+        i.status AS stored_status,
+        i.issued_at,
+        i.notes,
+        COALESCE(p.paid_amount, 0) AS paid_amount,
+        GREATEST(i.invoice_total - COALESCE(p.paid_amount, 0), 0) AS outstanding_amount,
+        CASE
+          WHEN i.status = 'void' THEN 'void'
+          WHEN COALESCE(p.paid_amount, 0) >= i.invoice_total THEN 'paid'
+          ELSE 'unpaid'
+        END AS payment_status
+      FROM doctor_invoices i
+      LEFT JOIN LATERAL (
+        SELECT COALESCE(SUM(pa.allocated_amount), 0) AS paid_amount
+        FROM payment_allocations pa
+        INNER JOIN doctor_payments dp ON dp.id = pa.payment_id
+        WHERE pa.invoice_id = i.id AND dp.status = 'confirmed'
+      ) p ON TRUE
+      WHERE i.id = $1 AND i.doctor_id = $2 AND i.status <> 'void'
+      LIMIT 1
+    `, [invoiceId, req.doctorId]);
+
+    if (invResult.rows.length === 0) {
+      return res.status(404).json({ success: false, error: 'الفاتورة غير موجودة' });
+    }
+
+    const invoice = invResult.rows[0];
+
+    const docResult = await pool.query(`
+      SELECT id, name, specialty, fee, city, area, mobile, personal_mobile
+      FROM doctors
+      WHERE id = $1
+      LIMIT 1
+    `, [req.doctorId]);
+
+    const appsResult = await pool.query(`
+      SELECT id, patient_name, booking_date, appointment_time, price, status
+      FROM appointments
+      WHERE doctor_id = $1
+        AND LOWER(TRIM(COALESCE(status, ''))) = 'completed'
+        AND EXTRACT(YEAR FROM booking_date) = $2
+        AND EXTRACT(MONTH FROM booking_date) = $3
+      ORDER BY booking_date ASC, id ASC
+    `, [req.doctorId, Number(invoice.invoice_year), Number(invoice.invoice_month)]);
+
+    return res.json({
+      success: true,
+      invoice,
+      doctor: docResult.rows[0] || null,
+      appointments: appsResult.rows
+    });
+  } catch (error) {
+    console.error('خطأ جلب تفاصيل فاتورة الطبيب:', error.message);
+    return res.status(500).json({ success: false, error: 'حدث خطأ أثناء جلب تفاصيل الفاتورة' });
+  }
+});
+
+// 1.7) رفع نسخة PDF من الفاتورة على Cloudinary لإرفاق رابطها في واتساب
+const invoicePdfUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+  fileFilter: (req, file, cb) => {
+    if (file.mimetype === 'application/pdf') return cb(null, true);
+    cb(new Error('الملف يجب أن يكون بصيغة PDF فقط'));
+  }
+});
+
+app.post(
+  '/api/accounting/invoices/upload-pdf',
+  requireAdmin,
+  invoicePdfUpload.single('file'),
+  async (req, res) => {
+    try {
+      if (!req.file || !req.file.buffer) {
+        return res.status(400).json({ success: false, error: 'ملف PDF غير مرفق' });
+      }
+
+      const rawName = String(req.body?.filename || 'invoice')
+        .replace(/[^a-zA-Z0-9_-]/g, '');
+      const publicId = `${rawName || 'invoice'}_${Date.now()}.pdf`;
+
+      const pdfUrl = await new Promise((resolve, reject) => {
+        const uploadStream = cloudinary.uploader.upload_stream(
+          {
+            folder: 'invoices',
+            resource_type: 'raw',
+            public_id: publicId,
+            overwrite: true
+          },
+          (error, result) => {
+            if (error) return reject(error);
+            resolve(result.secure_url);
+          }
+        );
+        uploadStream.end(req.file.buffer);
+      });
+
+      return res.json({ success: true, url: pdfUrl });
+    } catch (error) {
+      console.error('خطأ رفع PDF الفاتورة:', error.message);
+      return res.status(500).json({ success: false, error: 'فشل رفع ملف الفاتورة PDF' });
+    }
+  }
+);
 
 // 2) اعتماد فاتورة شهرية وحفظ قيمتها النهائية
 app.post('/api/accounting/invoices/issue', requireAdmin, async (req, res) => {
