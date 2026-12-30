@@ -5096,6 +5096,71 @@ app.get('/api/accounting/invoices', requireAdmin, async (req, res) => {
   }
 });
 
+// 1.5) جلب آخر 6 فواتير للطبيب المسجل دخوله فقط (الأحدث أولاً)
+app.get('/api/doctor/invoices', requireDoctor, async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT
+        i.id,
+        i.doctor_id,
+        i.invoice_year,
+        i.invoice_month,
+        i.invoice_total,
+        i.status AS stored_status,
+        i.issued_at,
+        i.notes,
+
+        COALESCE(p.paid_amount, 0) AS paid_amount,
+
+        GREATEST(
+          i.invoice_total - COALESCE(p.paid_amount, 0),
+          0
+        ) AS outstanding_amount,
+
+        CASE
+          WHEN i.status = 'void' THEN 'void'
+          WHEN COALESCE(p.paid_amount, 0) >= i.invoice_total THEN 'paid'
+          ELSE 'unpaid'
+        END AS payment_status
+
+      FROM doctor_invoices i
+
+      LEFT JOIN LATERAL (
+        SELECT
+          COALESCE(SUM(pa.allocated_amount), 0) AS paid_amount
+        FROM payment_allocations pa
+        INNER JOIN doctor_payments dp
+          ON dp.id = pa.payment_id
+        WHERE
+          pa.invoice_id = i.id
+          AND dp.status = 'confirmed'
+      ) p ON TRUE
+
+      WHERE
+        i.doctor_id = $1
+        AND i.status <> 'void'
+
+      ORDER BY
+        i.invoice_year DESC,
+        i.invoice_month DESC,
+        i.issued_at DESC,
+        i.id DESC
+
+      LIMIT 6
+    `, [req.doctorId]);
+
+    return res.json({
+      success: true,
+      invoices: result.rows
+    });
+  } catch (error) {
+    console.error('خطأ جلب فواتير الطبيب:', error.message);
+    return res.status(500).json({
+      success: false,
+      error: 'حدث خطأ أثناء جلب الفواتير'
+    });
+  }
+});
 
 // 2) اعتماد فاتورة شهرية وحفظ قيمتها النهائية
 app.post('/api/accounting/invoices/issue', requireAdmin, async (req, res) => {
