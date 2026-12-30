@@ -3326,24 +3326,28 @@ if (adminToken) {
         token: adminToken
     };
 
-    try {
-         getMessaging().send(adminMessage);
+   try {
+        await getMessaging().send(adminMessage);
         console.log("✅ تم إرسال إشعار للأدمن بنجاح");
     } catch (error) {
-        console.error("❌ فشل إرسال إشعار الأدمن:", error.message);
+        console.error("❌ فشل إرسال إشعار الأدمن:", error.code || error.message);
     }
 }
 
-        // 4. استدعاء الدالة القديمة (إذا كنت لا تزال تحتاجها)
-       sendBookingAlert({
-    patient_name: patient_name,
-    mobile: mobile,
-    doctor_name: doctor_name,
-    booking_date: appointment_date,
-    appointment_time: appointment_time || req.body?.booking_time || req.body?.time || req.body?.slot || '',
-    // كود الطبيب المرتبط بالحجز المحفوظ
-    doctor_id: result.rows[0].doctor_id
-});
+        // 4. إرسال تنبيه Telegram وانتظار اكتماله بأمان
+        try {
+            await sendBookingAlert({
+                patient_name: patient_name,
+                mobile: mobile,
+                doctor_name: doctor_name,
+                booking_date: appointment_date,
+                appointment_time: appointment_time || req.body?.booking_time || req.body?.time || req.body?.slot || '',
+                // كود الطبيب المرتبط بالحجز المحفوظ
+                doctor_id: result.rows[0].doctor_id
+            });
+        } catch (tgErr) {
+            console.error("❌ خطأ غير متوقع في sendBookingAlert:", tgErr.message);
+        }
 
         res.json(result.rows[0]);
     } catch (err) {
@@ -3734,32 +3738,21 @@ ${bookingTime ? `⏰ موعد الحجز: ${bookingTime}` : ''}
             })
         };
 
-       const sendTelegramRequest = async (payloadBody) => {
+     const sendTelegramRequest = async (payloadBody) => {
             let lastError = null;
 
             for (let attempt = 1; attempt <= 3; attempt++) {
-                const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), 10000);
-
                 try {
-                    const response = await fetch(
+                    const response = await axios.post(
                         `https://api.telegram.org/bot${token}/sendMessage`,
-                        {
-                            method: 'POST',
-                            headers: {
-                                'Content-Type': 'application/json'
-                            },
-                            body: JSON.stringify(payloadBody),
-                            signal: controller.signal
-                        }
+                        payloadBody,
+                        { timeout: 10000 }
                     );
 
-                    clearTimeout(timeoutId);
-                    const result = await response.json();
-
-                    if (!response.ok || !result.ok) {
+                    const result = response.data;
+                    if (!result?.ok) {
                         const apiErr = new Error(
-                            result.description || 'فشل إرسال رسالة Telegram'
+                            result?.description || 'فشل إرسال رسالة Telegram'
                         );
                         apiErr.isTelegramApiError = true;
                         throw apiErr;
@@ -3767,15 +3760,17 @@ ${bookingTime ? `⏰ موعد الحجز: ${bookingTime}` : ''}
 
                     return result;
                 } catch (attemptErr) {
-                    clearTimeout(timeoutId);
                     lastError = attemptErr;
+                    const tgDesc = attemptErr.response?.data?.description;
 
-                    if (attemptErr.isTelegramApiError) {
-                        throw attemptErr;
+                    if (attemptErr.isTelegramApiError || tgDesc) {
+                        const apiErr = new Error(tgDesc || attemptErr.message);
+                        apiErr.isTelegramApiError = true;
+                        throw apiErr;
                     }
 
                     console.warn(
-                        `⚠️ محاولة إرسال Telegram رقم ${attempt} فشلت (${attemptErr.cause?.code || attemptErr.message})`
+                        `⚠️ محاولة إرسال Telegram رقم ${attempt} فشلت (${attemptErr.code || attemptErr.message})`
                     );
 
                     if (attempt < 3) {
@@ -3786,7 +3781,6 @@ ${bookingTime ? `⏰ موعد الحجز: ${bookingTime}` : ''}
 
             throw lastError;
         };
-
         try {
             await sendTelegramRequest(telegramPayload);
         } catch (primaryErr) {
