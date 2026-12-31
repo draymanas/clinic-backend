@@ -175,26 +175,85 @@ const pool = new Pool({
 // 🔐 حماية دخول الأدمن
 // ==================================================
 
-const adminSessions = new Map();
+const revokedAdminTokens = new Set();
+
+function getAdminTokenSecret() {
+  return (
+    process.env.ADMIN_TOKEN_SECRET ||
+    crypto
+      .createHash('sha256')
+      .update(`doctoreg-admin:${process.env.ADMIN_PASSWORD || ''}`)
+      .digest('hex')
+  );
+}
+
+function signAdminToken() {
+  const payload = Buffer.from(
+    JSON.stringify({
+      role: 'admin',
+      exp: Date.now() + 24 * 60 * 60 * 1000
+    })
+  ).toString('base64url');
+
+  const sig = crypto
+    .createHmac('sha256', getAdminTokenSecret())
+    .update(payload)
+    .digest('base64url');
+
+  return `${payload}.${sig}`;
+}
 
 function requireAdmin(req, res, next) {
-  const authHeader = req.headers.authorization || '';
-  const token = authHeader.startsWith('Bearer ')
-    ? authHeader.slice(7)
-    : '';
+  try {
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
 
-  const session = adminSessions.get(token);
+    if (!token || !token.includes('.') || revokedAdminTokens.has(token)) {
+      return res.status(401).json({
+        success: false,
+        message: 'غير مصرح بالدخول'
+      });
+    }
 
-  if (!session || session.expiresAt < Date.now()) {
-    if (token) adminSessions.delete(token);
+    const [payload, sig] = token.split('.');
+    const expectedSig = crypto
+      .createHmac('sha256', getAdminTokenSecret())
+      .update(payload)
+      .digest('base64url');
 
+    const suppliedBuf = Buffer.from(sig || '');
+    const expectedBuf = Buffer.from(expectedSig);
+
+    if (
+      suppliedBuf.length !== expectedBuf.length ||
+      !crypto.timingSafeEqual(suppliedBuf, expectedBuf)
+    ) {
+      return res.status(401).json({
+        success: false,
+        message: 'غير مصرح بالدخول'
+      });
+    }
+
+    const decoded = JSON.parse(
+      Buffer.from(payload, 'base64url').toString('utf8')
+    );
+
+    if (decoded?.role !== 'admin' || !decoded?.exp || decoded.exp < Date.now()) {
+      return res.status(401).json({
+        success: false,
+        message: 'انتهت جلسة الأدمن، يرجى تسجيل الدخول مرة أخرى'
+      });
+    }
+
+    next();
+  } catch {
     return res.status(401).json({
       success: false,
       message: 'غير مصرح بالدخول'
     });
   }
-
-  next();
 }
 
 // تسجيل دخول الأدمن
@@ -224,11 +283,7 @@ app.post('/api/admin/login', (req, res) => {
     });
   }
 
-  const token = crypto.randomBytes(32).toString('hex');
-
-  adminSessions.set(token, {
-    expiresAt: Date.now() + 8 * 60 * 60 * 1000
-  });
+ const token = signAdminToken();
 
   return res.json({
     success: true,
@@ -238,8 +293,8 @@ app.post('/api/admin/login', (req, res) => {
 
 // تسجيل خروج الأدمن
 app.post('/api/admin/logout', requireAdmin, (req, res) => {
-  const token = req.headers.authorization.slice(7);
-  adminSessions.delete(token);
+  const token = (req.headers.authorization || '').slice(7).trim();
+  if (token) revokedAdminTokens.add(token);
 
   res.json({ success: true });
 });
