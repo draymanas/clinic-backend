@@ -1107,6 +1107,135 @@ app.post('/api/doctor/login', async (req, res) => {
     }
 });
 
+// ==========================================
+// 🏥 ربط والتنقل بين فروع نفس الطبيب
+// ==========================================
+const mapDoctorBranchSummary = (doc) => ({
+    id: doc.id,
+    name: doc.name,
+    specialty: doc.specialty || '',
+    city: doc.city || '',
+    area: doc.area || '',
+    address: doc.address || '',
+    mobile: doc.mobile || '',
+    fee: doc.fee || ''
+});
+
+async function getAuthorizedDoctorBranches(doctorId) {
+    const currentRes = await pool.query(
+        'SELECT * FROM doctors WHERE id = $1 LIMIT 1',
+        [Number(doctorId)]
+    );
+
+    if (currentRes.rows.length === 0) {
+        return { current: null, branches: [] };
+    }
+
+    const current = currentRes.rows[0];
+    const currentPersonal = normalizeLoginPhone(current.personal_mobile);
+    const currentMobile = normalizeLoginPhone(current.mobile);
+    const currentPassword = normalizeLoginPassword(current.password);
+
+    const matchPhone =
+        currentPersonal.length >= 10
+            ? currentPersonal
+            : currentMobile.length >= 10
+            ? currentMobile
+            : '';
+
+    if (!matchPhone || !currentPassword) {
+        return { current, branches: [current] };
+    }
+
+    const last10 = matchPhone.slice(-10);
+
+    const candidatesRes = await pool.query(
+        `SELECT * FROM doctors
+         WHERE id = $1
+            OR (
+                is_active = TRUE
+                AND RIGHT(REGEXP_REPLACE(COALESCE(personal_mobile, ''), '[^0-9]', '', 'g'), 10) = $2
+            )
+            OR (
+                is_active = TRUE
+                AND COALESCE(TRIM(personal_mobile), '') = ''
+                AND RIGHT(REGEXP_REPLACE(COALESCE(mobile, ''), '[^0-9]', '', 'g'), 10) = $2
+            )
+         ORDER BY id ASC`,
+        [current.id, last10]
+    );
+
+    const authorizedBranches = candidatesRes.rows.filter((doc) => {
+        if (doc.id === current.id) return true;
+
+        const docPersonal = normalizeLoginPhone(doc.personal_mobile);
+        const docMobile = normalizeLoginPhone(doc.mobile);
+        const docPassword = normalizeLoginPassword(doc.password);
+
+        const phoneMatches = docPersonal
+            ? docPersonal === matchPhone
+            : docMobile === matchPhone;
+
+        return phoneMatches && docPassword === currentPassword;
+    });
+
+    return { current, branches: authorizedBranches };
+}
+
+app.get('/api/doctor/branches', requireDoctor, async (req, res) => {
+    try {
+        const { branches } = await getAuthorizedDoctorBranches(req.doctorId);
+        return res.json({
+            success: true,
+            branches: branches.map(mapDoctorBranchSummary)
+        });
+    } catch (err) {
+        console.error('❌ خطأ في جلب فروع الطبيب:', err);
+        return res.status(500).json({
+            success: false,
+            message: 'تعذر جلب فروع الطبيب حالياً'
+        });
+    }
+});
+
+app.post('/api/doctor/switch-branch', requireDoctor, async (req, res) => {
+    try {
+        const targetBranchId = Number(req.body?.branchId);
+        if (!Number.isInteger(targetBranchId) || targetBranchId <= 0) {
+            return res.status(400).json({
+                success: false,
+                message: 'كود الفرع غير صالح'
+            });
+        }
+
+        const { branches } = await getAuthorizedDoctorBranches(req.doctorId);
+        const targetBranch = branches.find((b) => Number(b.id) === targetBranchId);
+
+        if (!targetBranch) {
+            return res.status(403).json({
+                success: false,
+                message: 'غير مصرح بالانتقال إلى هذا الفرع'
+            });
+        }
+
+        const { password: _, ...safeDoctor } = targetBranch;
+        const newToken = signDoctorToken(targetBranch.id);
+
+        return res.json({
+            success: true,
+            doctor: safeDoctor,
+            token: newToken,
+            branches: branches.map(mapDoctorBranchSummary)
+        });
+    } catch (err) {
+        console.error('❌ خطأ في تبديل فرع الطبيب:', err);
+        return res.status(500).json({
+            success: false,
+            message: 'تعذر الانتقال إلى الفرع حالياً'
+        });
+    }
+});
+
 // --- 2. قسم الأطباء (Doctors) ---
 
 app.get('/doctors', async (req, res) => {
