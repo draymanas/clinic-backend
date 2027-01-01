@@ -5056,6 +5056,17 @@ app.delete('/api/admin/medical-articles/:id', requireAdmin, async (req, res) => 
 // 🧾 نظام المحاسبة - مسارات الفواتير
 // ==========================================================
 
+// إضافة عمود حالة المطالبة تلقائياً (افتراضياً: تمت المطالبة لكل فاتورة صادرة)
+(async () => {
+  try {
+    await pool.query(`
+      ALTER TABLE doctor_invoices
+      ADD COLUMN IF NOT EXISTS is_claimed BOOLEAN NOT NULL DEFAULT TRUE
+    `);
+  } catch (err) {
+    console.error('تنبيه إضافة عمود is_claimed:', err.message);
+  }
+})();
 
 // 1) جلب الفواتير وحالة السداد
 app.get('/api/accounting/invoices', requireAdmin, async (req, res) => {
@@ -5095,6 +5106,7 @@ app.get('/api/accounting/invoices', requireAdmin, async (req, res) => {
         i.issued_at,
         i.issued_by,
         i.notes,
+        COALESCE(i.is_claimed, TRUE) AS is_claimed,
 
         COALESCE(p.paid_amount, 0) AS paid_amount,
 
@@ -5334,6 +5346,47 @@ app.post(
     }
   }
 );
+
+// 1.8) تحديث حالة المطالبة للفاتورة وحفظها في قاعدة البيانات
+app.put('/api/accounting/invoices/:id/claim', requireAdmin, async (req, res) => {
+  try {
+    const invoiceId = Number(req.params.id);
+    const isClaimed = Boolean(req.body?.is_claimed);
+
+    if (!Number.isInteger(invoiceId) || invoiceId <= 0) {
+      return res.status(400).json({
+        success: false,
+        error: 'رقم الفاتورة غير صحيح'
+      });
+    }
+
+    const result = await pool.query(
+      `UPDATE doctor_invoices
+       SET is_claimed = $1
+       WHERE id = $2
+       RETURNING id, is_claimed`,
+      [isClaimed, invoiceId]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        error: 'الفاتورة غير موجودة'
+      });
+    }
+
+    return res.json({
+      success: true,
+      invoice: result.rows[0]
+    });
+  } catch (error) {
+    console.error('خطأ تحديث حالة المطالبة:', error.message);
+    return res.status(500).json({
+      success: false,
+      error: 'تعذر حفظ حالة المطالبة'
+    });
+  }
+});
 
 // 2) اعتماد فاتورة شهرية وحفظ قيمتها النهائية
 app.post('/api/accounting/invoices/issue', requireAdmin, async (req, res) => {
